@@ -331,12 +331,12 @@ describe("an exclude in a recorded checkout's own .aidlc-source-paths.json", () 
     return readAuditShardEvents(proj).filter((row) => row.event === "REVIEW_REQUESTED").length;
   }
 
-  test("the refusal names the checkout's own file, and the exclude written there completes with no further review", () => {
+  test("the refusal names the path and offers to leave it out, and the exclude in the checkout's own file completes with no further review", () => {
     const { proj, worktree } = cacheRewrittenAfterReview();
     const stale = state(proj, ["approve", "code-generation", "--user-input", "Approve"]);
     expect(stale.rc).not.toBe(0);
     expect(stale.out).toContain(`What changed: ${CHANGED}`);
-    expect(stale.out).toContain("of the path's own folder (.claude/worktrees/feature/.aidlc-source-paths.json)");
+    expect(stale.out).toContain("can be left out of the source checks: say so and I'll do it");
     const requests = reviewRequests(proj);
     excludeIn(worktree);
     personSays(proj);
@@ -351,7 +351,7 @@ describe("an exclude in a recorded checkout's own .aidlc-source-paths.json", () 
     const stale = state(proj, ["approve", "code-generation", "--user-input", "Approve"]);
     expect(stale.rc).not.toBe(0);
     expect(stale.out).toContain(`What changed: ${CHANGED}`);
-    expect(stale.out).toContain("of the path's own folder (.claude/worktrees/feature/.aidlc-source-paths.json)");
+    expect(stale.out).toContain("can be left out of the source checks: say so and I'll do it");
   });
 
   test("each key reads its own checkout's registry, and a checkout no longer recorded leaves its keys counted", () => {

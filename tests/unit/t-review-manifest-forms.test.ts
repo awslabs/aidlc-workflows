@@ -1,4 +1,4 @@
-// covers: function:reviewManifestForms, function:reviewArtifactFingerprint
+// covers: function:reviewManifestForms, function:sumMovedSince, function:reviewArtifactFingerprint
 //
 // A review receipt records the fingerprint of the stage's documents, with a
 // `missing` entry for each declared output that is not there. A receipt
@@ -22,7 +22,7 @@ import {
   rawFingerprintForm,
   reviewArtifactFingerprint,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { reviewManifestForms } from "../../dist/claude/.claude/tools/aidlc-review-manifest.ts";
+import { reviewManifestForms, sumMovedSince } from "../../dist/claude/.claude/tools/aidlc-review-manifest.ts";
 import { cleanupTestProject, createTestProject, resetAidlcEnv, seededRecordDir, seedStateFile } from "../harness/fixtures.ts";
 
 resetAidlcEnv();
@@ -35,6 +35,24 @@ type Entry = [string, string];
 const digest = (manifest: Entry[]) => `sha256:${createHash("sha256").update(JSON.stringify(manifest)).digest("hex")}`;
 const file = { required: true, state: "file" };
 const optionalMissing = { required: false, state: "missing" };
+
+describe("whether the documents moved since a review", () => {
+  const form = (sum: string | null): string | null => (sum === "raw" ? "now" : sum);
+
+  test("the sum of the review in today's form against the sum now", () => {
+    expect(sumMovedSince("now", "now", form)).toBe(false);
+    expect(sumMovedSince("before", "now", form)).toBe(true);
+  });
+
+  test("a sum recorded in an older form of the same documents is no change", () => {
+    expect(sumMovedSince("raw", "now", form)).toBe(false);
+  });
+
+  test("a sum that is not on record or cannot be made says nothing", () => {
+    expect(sumMovedSince(null, "now", form)).toBeNull();
+    expect(sumMovedSince("now", null, form)).toBeNull();
+  });
+});
 
 describe("the forms of one review manifest", () => {
   test("nothing optional missing, LF only: the fingerprint and no other form", () => {

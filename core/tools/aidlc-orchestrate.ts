@@ -415,6 +415,7 @@ import {
   writePlanApprovalRuntimeRecord,
   recordDir,
   renderReviewRequestCommand,
+  reviewRequestAction,
   type FreshReviewReceipts,
   type ReviewClass,
   isLearningsNoteDecision,
@@ -616,10 +617,12 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, otherSpaceWithWork, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
-import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
+import {
+  readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep, unitRecoveryReviewFree,
+} from "./aidlc-log.ts";
 import { LOCK_FOLDER_HELD_STEP_KEY, lockFolderHeldAgentStep } from "./aidlc-lock-line.ts";
 import {
   autonomyGrantedOnRecord,
@@ -989,8 +992,9 @@ import {
 } from "./aidlc-state-upgrade.ts";
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
-import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
+import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, namedActiveSpace, pinnedWork, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
+import { buildOfferOver } from "./aidlc-source-offer.ts";
 import {
   askedQuestionFields,
   AUTONOMY_CHOICE_TYPE,
@@ -1039,6 +1043,8 @@ import {
 } from "./aidlc-plan-approval-ask.ts";
 import {
   approvedPlanChangeLine,
+  approvedUnitBuild,
+  REVIEW_BEFORE_BUILD_FIELD,
   codeGenerationIssuance,
   codeGenerationPlanWaits,
   codeGenerationPlanWaitsStep,
@@ -1114,9 +1120,9 @@ import {
   rulesContentEntries,
   type RuleContent,
 } from "./aidlc-steering.ts";
-import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
+import { chatNeedsPersona, noteRulesDelivered, rulesHeldByChat, rulesHeldNote } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, isLeftOpenLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -2194,7 +2200,7 @@ export function personLinesForRelay(
   sessionId: string,
   command: Pick<TerminalCommand, "source" | "error">,
 ): { lead: string; said: () => void } | null {
-  const pending = pendingPersonLines(projectDir, sessionId);
+  const pending = pendingPersonLines(projectDir, sessionId, { over: buildOfferOver(projectDir) });
   const endsTurn = command.source !== "workspace-verb" || command.error !== undefined;
   if (pending.lines.length === 0 || !carriesPendingLines(endsTurn, pending.reply)) return null;
   return {
@@ -2244,7 +2250,14 @@ function sayPendingPersonLines(
   }
   // Where a hook shows the marked lines, those it is still to show are left to it.
   const shownByHook = linesAHookShows(projectDir);
-  const pending = pendingPersonLines(projectDir, sessionId, shownByHook !== null ? { tool: "leave", ...shownByHook } : {});
+  // At a Unit's own question the line on what its reviews left open waits for `ask`,
+  // which knows after the check what the question names (withOpenPointsLine). With no
+  // check command approved yet the question is not this turn's, so the step has it.
+  const checkpoint = transported.kind === "run-stage" ? transported.construction_checkpoint : undefined;
+  const pending = pendingPersonLines(projectDir, sessionId, {
+    over: buildOfferOver(projectDir), ...(shownByHook !== null ? { tool: "leave" as const, ...shownByHook } : {}),
+    ...(checkpoint?.ready === true && checkpoint.human_required && checkpoint.command_authorized ? { which: (line: string) => !isLeftOpenLine(line) } : {}),
+  });
   // A line kept for the reply rides every step the agent speaks from, even one
   // with no line of its own, so the one it stops on carries it whenever that is
   // (the agent knows when it stops); a rules part never takes it.
@@ -2982,7 +2995,7 @@ function writePrepared(prepared: PreparedEmission): void {
       preparedRulesDelivery.held,
       preparedRulesDelivery.persona,
     );
-    // The rules went in full, so the memory files changed or the chat is new:
+    // Rule text went out, so the memory files changed or the chat is new:
     // the copy the harness includes read (and Kiro IDE's steering file) gets
     // their text now, so the host's next request carries it too (a no-op when
     // it already does).
@@ -14972,22 +14985,25 @@ function transportRunStage(
     ...new Set(loaded.content.map((entry) => entry.path)),
   ];
   const bundle = `sha256:${sha256(JSON.stringify(loaded.content))}`;
-  // The chat this command runs in already holds this exact text (#2023, see
-  // aidlc-rules-held.ts): the run-stage names the bundle instead of carrying
-  // it. Decided before the directive digest, so a delivery to a chat that holds
-  // the rules and one to a chat that does not are never mixed.
-  const held = loaded.content.length > 0 && chatHoldsRules(
+  // The chat this command runs in already holds this exact text, or that of
+  // some of the files (#2023, #4778, see aidlc-rules-held.ts): the run-stage
+  // names the bundle and carries only the other files. Decided before the
+  // directive digest, which covers the note and so the files it names: a
+  // delivery to a chat that holds them and one to a chat that does not are
+  // never mixed.
+  const heldPaths = new Set(rulesHeldByChat(
     route.codekbCtx.projectDir,
     engineSessionId,
     route.codekbCtx.space,
     directive.rules_in_context,
     bundle,
-  );
-  if (held) {
+  ));
+  const content = loaded.content.filter((entry) => !heldPaths.has(entry.path));
+  if (heldPaths.size > 0) {
     directive.rules_held = bundle;
-    directive.rules_held_note = RULES_HELD_NOTE;
+    directive.rules_held_note = rulesHeldNote([...new Set(content.map((entry) => entry.path))]);
   }
-  const content = held ? [] : loaded.content;
+  const held = heldPaths.size > 0 && content.length === 0;
   preparedRulesDelivery = {
     projectDir: route.codekbCtx.projectDir,
     space: route.codekbCtx.space,
@@ -16706,8 +16722,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // is neither) is the agent's to read, with the noun's verbs and records
     // beside it; the tool never guesses, and the person never reads "Unknown
     // intent" for it.
-    if (command.kind === "switch" && !workspaceRecordExists(resolveProjectDir(projectDir), command.noun, command.name)) {
-      emit(printDirective(unknownWorkspaceWordStep(resolveProjectDir(projectDir), command)));
+    const pd = resolveProjectDir(projectDir);
+    if (command.kind === "switch" && !workspaceRecordExists(pd, command.noun, command.name) &&
+      (command.noun !== "intent" || otherSpaceWithWork(pd, command.name, engineSelection(pd).space) === null)) {
+      emit(printDirective(unknownWorkspaceWordStep(pd, command)));
       return;
     }
     if (command.kind === "delete") {
@@ -20049,11 +20067,12 @@ interface UnitRecordStep { text: string; receipt: boolean }
 // round the same Unit step with no reason given. So the step names the exact
 // commands instead. A fresh final review
 // (READY, or NOT-READY once its review turns are spent, which goes to the
-// person as it is) is the evidence the files are this attempt's; without one,
-// as with reviews off (#2021), the evidence is that this is the stage's first
-// attempt for the Unit: nothing has moved its floor since the workflow (or the
-// stage) began, so no earlier attempt left files. Null whenever anything but
-// those records is left, or a wave owns the stage's completions.
+// person as it is) is the evidence the files are this attempt's, unless an
+// ordered build has not started, since the person may have its plan reviewed
+// first; without one, as with reviews off (#2021), the evidence is that this is
+// the stage's first attempt for the Unit: nothing has moved its floor since the
+// workflow (or the stage) began, so no earlier attempt left files. Null whenever
+// anything but those records is left, or a wave owns the stage's completions.
 function unitReceiptOnlyStep(
   projectDir: string,
   node: GraphStage,
@@ -20099,12 +20118,50 @@ function unitReceiptOnlyStep(
       const text = unitReviewStep(projectDir, node, unit, review, stateContent);
       return text === null ? null : { text, receipt: false };
     }
+    // A review asked before the build it follows was started, as the person may ask, is no proof of that build: the build
+    // is handed out, and once it has started the work as it is now is reviewed. On the stage's first attempt no review
+    // comes before the build, since its documents are not there yet.
+    if (node.slug === "code-generation" && !unitFirstStageAttempt(projectDir, node.slug, unit, stateContent)) {
+      const build = approvedUnitBuild(projectDir, unit, stateContent, "issued now");
+      if (build?.started === false) return null;
+      const text = build === null ? null : reviewAfterItsBuildStep(projectDir, node, unit, review, stateContent);
+      if (text !== null) return { text, receipt: false };
+    }
   }
   const command = (action: string): string =>
     `\`${renderEngineInvocation({ route: "state", args: ["unit", action, "--stage", node.slug, "--unit", unit] })}\``;
   const steps = own ? command("complete") : `${command("start")}, then ${command("complete")}`;
   const done = reviewClass === "none" ? "written" : "written and reviewed";
   return { text: `Unit "${unit}"'s ${node.name} work is ${done}, but its completion is not recorded: run ${steps}.`, receipt: true };
+}
+
+// The review of a started build whose Unit's last review was taken before it
+// (the kept verdict's own request says so). A Guard Policy that keeps a review
+// through a change keeps that one too, though it saw nothing of the build. It is
+// the attempt's one recovery pass, so it is named only where the log grants that
+// pass: something changed since, and none was taken. Whether the build is done is
+// not read: a build stopped half way is reviewed as it is. Null leaves the
+// completion.
+function reviewAfterItsBuildStep(
+  projectDir: string,
+  node: GraphStage,
+  unit: string,
+  review: FreshReviewReceipts,
+  stateContent: string,
+): string | null {
+  const requestId = auditBlockField(review.verdictBlocks?.get(unit) ?? "", "Request Id");
+  if (requestId === null || !readAuditShardEvents(projectDir).some((row) =>
+    row.event === "REVIEW_REQUESTED" && auditBlockField(row.block, "Request Id") === requestId &&
+    auditBlockField(row.block, REVIEW_BEFORE_BUILD_FIELD) === "true")) return null;
+  if (review.unitPending.has(unit)) return unitReviewStep(projectDir, node, unit, review, stateContent);
+  if (!readUnitSourceManifest(projectDir, node.slug, unit).ok ||
+    !unitRecoveryReviewFree(projectDir, node, unit, review, stateContent)) return null;
+  return reviewRequestAction(
+    `Unit "${unit}"'s last review was taken before its build started, so request one of the work as it is now`,
+    renderReviewRequestCommand({
+      projectDir, stage: node.slug, reviewer: node.reviewer as string, unit, iteration: (review.unitIterations.get(unit) ?? 0) + 1,
+    }),
+  );
 }
 
 // A Unit's review whose receipt went stale, which has its own recovery path.
@@ -29729,6 +29786,12 @@ function handleTeamBoard(
   if (parsed.kind === "error") throw new Error(parsed.message);
   const explicitSpace = parsed.space;
   const defaultSelection = resolveWorkflowSelection(pd);
+  // Before a clone's first chat no cursor names its space: every reading of the
+  // board is then the work its selection found, not the default space's.
+  if (defaultSelection.intent !== null && pinnedWork() === null && namedActiveSpace(pd) === null) {
+    withWorkPinned({ space: defaultSelection.space, intent: defaultSelection.intent }, () => handleTeamBoard(args, projectDir));
+    return;
+  }
   const selectedSpace = explicitSpace ?? defaultSelection.space;
   const selectedIntent = parsed.intent;
   let stateContent: string;

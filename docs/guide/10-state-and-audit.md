@@ -28,12 +28,18 @@ sidecar's final line ending.
 | **Scope Configuration** | Stages to execute, stages to skip (with reasons), depth level, test strategy, `Review Override`, and the per-intent settings: `Guard Policy`, `Guards Off` (fences lowered for this piece of work), `Guards On` (fences forced on above the policy word), `Sensors`, `Learnings`, `Summary Confirmation`, `Plan Approval`, `Collaborators`. The fence lines appear only when used and never include human presence, which has no per-work switch. |
 | **Workspace State** | Project root, detected languages, frameworks, build system |
 | **Execution Plan Summary** | Total stages, completed count, in-progress stage |
-| **Runtime State** | Revision count, Construction checkpoints, iteration and execution settings, receipt-bound Construction Verification Command, and optional Unit ownership and Unit gate rhythm |
+| **Runtime State** | Revision count, Construction checkpoints, iteration and execution settings, receipt-bound Construction Verification Command, and, when present, the active Unit and its stage, Unit ownership, and Unit gate rhythm |
 | **Phase Progress** | Each phase as `Pending`, `Active`, `Verified`, or `Skipped` |
 | **Stage Progress** | Per-stage checkboxes tracking completion status |
 | **Unit Progress** | Team mode only: derived per-Unit Construction stage and gate cells; rewritten by `next`, never authoritative |
 | **Current Status** | Lifecycle phase, current/next stage, status, last updated timestamp |
 | **Session Resume Point** | Last completed stage, next action, pending artifacts |
+
+When you work through one Unit at a time in solo Construction, `Current Stage`
+tracks the workflow-wide stage. It stays at the first per-Unit stage while the
+Units work through their own stages. See `Active Unit` and `Unit Stage` under
+**Runtime State** for the Unit currently in progress and its stage.
+`/aidlc --status` also reports the current step.
 
 Here is part of one, from a Claude Code run on the `mvp` plan just after Intent Capture was approved (shortened; the file puts a long dash between each stage and its `EXECUTE` or `SKIP`, shown here as `-`):
 
@@ -246,6 +252,12 @@ keeps that choice as `Recommended`: on the question's `Decision Recorded`
 entry when the logged choices carry the mark, and on the `Question Replied`
 entry when you answer in Claude Code's or Codex's question box, beside the
 box's `Options` and your `Reply`, so you can see whether you went with it.
+The agent can also name the recommended choices by their positions in the
+list (`log decision --recommended-options`), so a question in another language
+keeps its recommendation however its mark is written: the `Decision Recorded`
+entry then keeps the choices at those positions, and the `Question Replied`
+entry takes them when the box showed that question with the same choices in
+the same order.
 `log answers` lists a logged question's `Recommended` as `recommended` beside
 its `options` and your answer. Entries written before this have no
 `Recommended`, and read as they always did.

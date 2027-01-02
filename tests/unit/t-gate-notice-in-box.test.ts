@@ -27,6 +27,7 @@ import { composerProposalPath } from "../../dist/claude/.claude/tools/aidlc-lib.
 import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
 import { AIDLC_SRC, proposalFollowUp, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import { SECOND_SESSION } from "../harness/aidlc-input-corpus.ts";
+import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -93,16 +94,23 @@ function beforeBox(proj: string, box: Box, extra: Record<string, string> = CLI):
   return output.hookSpecificOutput.updatedInput.questions[0];
 }
 
-// Claude Code's PostToolUse for the box as it was shown.
-function answered(proj: string, shown: Box, answer: string, extra: Record<string, string> = CLI): void {
+// The human-turn hook on one of Claude Code's payloads: what the agent is handed with it.
+function personTurn(proj: string, payload: Record<string, unknown>, extra: Record<string, string> = CLI): string {
   const result = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "record-human-turn"], {
     cwd: proj, env: env(proj, { env: extra }), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    input: JSON.stringify({
-      hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
-      tool_input: { questions: [shown] }, tool_response: { questions: [shown], answers: { [shown.question]: answer } },
-    }),
+    input: JSON.stringify({ session_id: SESSION, ...payload }),
   });
   expect(result.status, result.stderr).toBe(0);
+  return result.stdout.trim() === "" ? "" : (JSON.parse(result.stdout) as
+    { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput?.additionalContext ?? "";
+}
+
+// Claude Code's PostToolUse for the box as it was shown; `answer` null when it ran out with nobody answering.
+function answered(proj: string, shown: Box, answer: string | null, extra: Record<string, string> = CLI): string {
+  return personTurn(proj, {
+    hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [shown] },
+    tool_response: answer === null ? { answers: {}, afkTimeoutMs: 60000 } : { questions: [shown], answers: { [shown.question]: answer } },
+  }, extra);
 }
 
 // The kept lines' times moved back past the 15 minutes a line for the next step waits.
@@ -593,6 +601,22 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, producedOf(step), ...lines].join("\n\n"));
   });
 
+  test.each(["not left out", "left out before the box", "left out while the box stands open"])("the offer to leave a folder out, still waiting, the folder %s: the box shows it while it is not, and the answer takes the gate's lines and the offer", async (state) => {
+    const lines = await gateLines();
+    const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
+    const proj = await atGate();
+    const step = await report(proj, "awaiting-approval", CLI);
+    expect(addPendingPersonLines(proj, SESSION, [offer])).toBe(true);
+    const leaveOut = (): void => writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
+    if (state === "left out before the box") leaveOut();
+    const shown = beforeBox(proj, gateBox()) as Box;
+    expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, ...(state === "left out before the box" ? [] : [offer])].join("\n\n"));
+    if (state === "left out while the box stands open") leaveOut();
+    answered(proj, shown, "Request Changes");
+    const kept = existsSync(join(proj, KEPT)) ? readFileSync(join(proj, KEPT), "utf-8") : "";
+    for (const line of [...lines, offer]) expect(kept).not.toContain(JSON.stringify(line).slice(1, -1));
+  });
+
   test("a box that is another question open in this chat is left as the agent wrote it", async () => {
     const proj = await atGate();
     await report(proj, "awaiting-approval", CLI);
@@ -759,6 +783,137 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(beforeBox(proj, gateBox())?.question).toContain(LANDED);
     expect(stopped(proj)).toBe(shownAtStop());
     expect(waits(proj)).toBe(false);
+  });
+
+  // The box shows its lines itself, so the agent hears of them with the person's next message
+  // (t-shown-lines-told-to-the-agent), whichever way the box ends. Claude Code hands an answered box back as it was
+  // shown, lines and all (2.1.358), so an answer hands nothing more; none of AI-DLC's hooks runs on Esc, which hands nothing of the box.
+  const TOLD = "AI-DLC itself showed the person";
+  const told = (...lines: string[]): string => lines.length === 1
+    ? `Before this message AI-DLC itself showed the person this line:\n${lines[0]}\n` +
+      "Their message may answer it. This line was shown to the person already; act on it only where their message asks for that."
+    : `Before this message AI-DLC itself showed the person these lines:\n${lines.join("\n")}\n` +
+      "Their message may answer them. These lines were shown to the person already; act on them only where their message asks for that.";
+  const types = (proj: string, prompt: string): string => personTurn(proj, { hook_event_name: "UserPromptSubmit", prompt });
+  const listed = (proj: string): string[] => existsSync(join(proj, KEPT))
+    ? (JSON.parse(readFileSync(join(proj, KEPT), "utf-8")) as { said: string[] }).said : [];
+
+  test("answered: nothing of what stood in the box is handed, and no line is left on the list of those shown", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    const handed = answered(proj, beforeBox(proj, gateBox())!, "Request Changes");
+    expect(handed).toContain("is on record as ");
+    expect(handed).not.toContain(TOLD);
+    expect(listed(proj)).toEqual([]);
+    expect(types(proj, "make it shorter")).not.toContain(TOLD);
+  });
+
+  test("answered in a turn that showed a line under a call too: that line is handed, and nothing of the box", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    const moved = "Moved to Requirements Analysis; skipped Feasibility & Constraints. You can go back to Feasibility & Constraints any time.";
+    expect(addPendingPersonLines(proj, SESSION, [moved], { tool: true })).toBe(true);
+    const shell = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "rebuild-stage-graph"], {
+      cwd: proj, env: env(proj, { env: CLI }), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: SESSION, cwd: proj, tool_name: "Bash",
+        tool_input: { command: "git status --short" }, tool_response: { stdout: "", stderr: "", interrupted: false } }),
+    });
+    expect(shell.stdout.trim(), shell.stderr).toBe(shownAtStop(moved));
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).not.toContain(moved);
+    const handed = answered(proj, shown, "Request Changes");
+    expect(handed.endsWith(`\n${told(moved)}`), handed).toBe(true);
+  });
+
+  test("closed with Esc and own words typed: what the box held is handed with them; the reply line still waits, is shown once more and handed once more", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    beforeBox(proj, gateBox());
+    const handed = types(proj, "undo that");
+    expect(handed.endsWith(`\n${told(...lines, LANDED)}`), handed).toBe(true);
+    expect(waits(proj)).toBe(true);
+    expect(stopped(proj)).toBe(shownAtStop());
+    const again = types(proj, "yes, undo it");
+    expect(again.endsWith(`\n${told(LANDED)}`), again).toBe(true);
+    expect(types(proj, "thanks")).not.toContain(TOLD);
+  });
+
+  test("ran out with nobody answering: the lines are off the waiting list, as before, and handed with the next message", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    expect(answered(proj, beforeBox(proj, gateBox())!, null)).not.toContain(TOLD);
+    expect(waits(proj)).toBe(false);
+    const handed = types(proj, "undo that");
+    expect(handed.endsWith(`\n${told(...lines, LANDED)}`), handed).toBe(true);
+  });
+
+  test("a box filled twice before the person writes: each line handed once", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    beforeBox(proj, gateBox());
+    beforeBox(proj, gateBox());
+    const handed = types(proj, "undo that");
+    expect(handed.endsWith(`\n${told(...lines, LANDED)}`), handed).toBe(true);
+  });
+
+  test("held by a box and then shown as the turn ended, before the person writes: handed once", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    beforeBox(proj, gateBox());
+    expect(stopped(proj)).toBe(shownAtStop());
+    const handed = types(proj, "undo that");
+    expect(handed.endsWith(`\n${told(...lines, LANDED)}`), handed).toBe(true);
+    expect(types(proj, "thanks")).not.toContain(TOLD);
+  });
+
+  // Only a box of the gate's kind says anything of the lines a gate's box held: another question's box never held them.
+  test("the box of another open question answered next: what the gate's box held is handed with that answer", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    beforeBox(proj, gateBox());
+    const asked = await exec([process.execPath, join(dirname(ORCHESTRATE), "aidlc-log.ts"), "decision", "--stage", STAGE,
+      "--decision", "Should the command be named greet?", "--options", "Use greet,Use hello", "--project-dir", proj], { cwd: proj, env: env(proj, { env: CLI }) });
+    expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+    const box = { ...gateBox("Should the command be named greet?"), options: [{ label: "Use greet", description: "" }, { label: "Use hello", description: "" }] };
+    expect(beforeBox(proj, box)).toBeNull();
+    const handed = answered(proj, box, "Use greet");
+    expect(handed.endsWith(`\n${told(...lines, LANDED)}`), handed).toBe(true);
+  });
+
+  test("only what the box held is handed: not a reply line it had no room for, not the line of what the stage produced", async () => {
+    const lines = await gateLines();
+    const proj = await atGate();
+    keep(proj, MANY_FILES);
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    expect(beforeBox(proj, gateBox())!.question).toBe([QUESTION, produced, ...lines].join("\n\n"));
+    const handed = types(proj, "go on");
+    expect(handed.endsWith(`\n${told(...lines)}`), handed).toBe(true);
+  });
+
+  // The person's own hook can replace the box after ours filled it: what comes back never held the lines.
+  test("a box that comes back without the lines it was filled with: nobody saw them, so nothing is handed and they still wait", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    beforeBox(proj, gateBox());
+    expect(listed(proj).filter((entry) => entry.endsWith(LANDED))).toHaveLength(1);
+    expect(answered(proj, gateBox(), "Request Changes")).not.toContain(TOLD);
+    expect(listed(proj)).toEqual([]);
+    expect(waits(proj)).toBe(true);
+    expect(types(proj, "go on")).not.toContain(TOLD);
+    expect(stopped(proj)).toBe(shownAtStop());
   });
 });
 

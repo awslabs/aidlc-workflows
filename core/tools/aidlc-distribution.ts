@@ -643,7 +643,7 @@ export const TEAM_MEMORY_FILES = ["team.md", "project.md"] as const;
 // part to (a managed-block integration such as .gitignore or AGENTS.md, or a
 // json-entries one such as opencode.json; its part ships in root-blocks and
 // is added by config or the engine), the team's memory files, and the
-// person's chosen space (aidlc/active-space; a missing one reads as "default").
+// person's chosen space (aidlc/active-space; the first chat writes a missing one).
 export function copyChannelOmits(
   descriptor: Pick<ProjectionDescriptor, "rootIntegrations">,
 ): Set<string> {

@@ -3272,6 +3272,30 @@ function heldLine(
   return `${key} stays at ${composedVersion} as composed before: ${key} ${plugin.version} ${why}. ${step}`;
 }
 
+// The held line for an update that drops a stage open work still has ahead:
+// which version stays, which stage and whose work, and the person's one step.
+function heldForWorkLine(
+  plugin: InstalledPlugin,
+  composedVersion: string | null,
+  ahead: Array<{ slug: string; workflow: string }>,
+  harnessName: string,
+): string {
+  const key = plugin.key;
+  const listed = (items: string[]): string =>
+    items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  const stages = [...new Set(ahead.map(({ slug }) => slug))];
+  const works = [...new Set(ahead.map(({ workflow }) => workflow))];
+  const update = composedVersion === null || composedVersion === plugin.version ? `${key} as installed now` : `${key} ${plugin.version}`;
+  const stays = composedVersion === null || composedVersion === plugin.version
+    ? `${key} stays as composed before`
+    : `${key} stays at ${composedVersion} as composed before`;
+  return `${stays}: ${update} no longer has the stage${stages.length === 1 ? "" : "s"} ${listed(stages)}, ` +
+    `which ${listed(works.map((work) => `\`${work}\``))} still ${works.length === 1 ? "has" : "have"} ahead. ` +
+    `Finish or archive that work (\`${entrySkillInvocation()} intent archive <name>\`), and the update composes ${
+      nextCompose(harnessName, key, plugin.root)
+    }.`;
+}
+
 // The stages a plugin's scopes include that its base does not have, by scope.
 function missingIncludes(
   plugin: InstalledPlugin,
@@ -3632,6 +3656,37 @@ async function syncPluginsLocked(
     }
   }
   const harnessName = runtimeHarnessName(projectDir, harnessDir);
+  // An update that drops a stage open work still has ahead would leave that
+  // work with no next step: the stage leaves the graph, so it can be neither
+  // run nor skipped, and doctor finds nothing wrong. The update is held and the
+  // composed version stays, as for a plugin that needs another AI-DLC; a plugin
+  // built on it is then checked against the version that stays. A live run
+  // synced a plugin whose 0.2.0 renamed the stage a piece of work was waiting
+  // at: sync said "complete" and the work's next step answered "resolved by
+  // routing but not found in the compiled graph".
+  const heldForWork: HeldRecord[] = [];
+  for (const plugin of [...plugins]) {
+    const composed = ownedStageSlugs(evidence.ownership.get(plugin.key));
+    if (composed === null) continue;
+    const has = new Set(pluginStageSlugs(plugin.root));
+    const dropped = [...composed].filter((slug) => !has.has(slug)).sort();
+    if (dropped.length === 0) continue;
+    const { activeWorkflowPluginDependencies } = await import("./aidlc-utility.ts");
+    const ahead = dropped.flatMap((slug) =>
+      activeWorkflowPluginDependencies(projectDir, new Set(["aidlc"]), {
+        scopes: new Map(),
+        stages: new Map([[slug, plugin.key]]),
+      }).map((dependency) => ({ slug, workflow: dependency.workflow }))
+    );
+    if (ahead.length === 0) continue;
+    heldForWork.push({
+      schemaVersion: 1,
+      name: plugin.key,
+      version: plugin.version,
+      reason: heldForWorkLine(plugin, evidence.stamps.get(plugin.key)?.version ?? null, ahead, harnessName),
+    });
+    plugins = plugins.filter((other) => other !== plugin);
+  }
   const order = layerOrder(
     plugins,
     (name) => {
@@ -3663,13 +3718,16 @@ async function syncPluginsLocked(
     },
   );
   plugins = order.ordered;
-  const held: HeldRecord[] = order.held.map(({ plugin, reason, engineRanges }) => ({
-    schemaVersion: 1,
-    name: plugin.key,
-    version: plugin.version,
-    reason,
-    ...(engineRanges !== undefined ? { engineRanges } : {}),
-  }));
+  const held: HeldRecord[] = [
+    ...order.held.map(({ plugin, reason, engineRanges }) => ({
+      schemaVersion: 1 as const,
+      name: plugin.key,
+      version: plugin.version,
+      reason,
+      ...(engineRanges !== undefined ? { engineRanges } : {}),
+    })),
+    ...heldForWork,
+  ].sort((left, right) => left.name.localeCompare(right.name));
   const heldNow = new Set(held.map((record) => record.name));
   // A record goes once its plugin composes; where the host lists its plugins,
   // also once the plugin is gone or no longer held.

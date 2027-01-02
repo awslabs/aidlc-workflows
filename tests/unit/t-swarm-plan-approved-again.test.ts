@@ -8,7 +8,7 @@
 // send-back too. The same plan approved again names no prepare step: prepare hands nothing over for it.
 
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
@@ -32,10 +32,10 @@ function verifyInBuild(pd: string, unit: string): { code: number | null; ok: boo
 }
 
 // The prepare command a refusal names, run as written from the project's main folder.
-function runNamedPrepare(pd: string, reason: string) {
+function runNamedPrepare(pd: string, reason: string, env?: NodeJS.ProcessEnv) {
   const named = reason.match(/`([^`]*\bprepare --batch [^`]*)`/);
   expect(named, reason).not.toBeNull();
-  return swarm(pd, ["prepare", ...named![1].replace(/^.*\bprepare /, "").split(" ")]);
+  return swarm(pd, ["prepare", ...named![1].replace(/^.*\bprepare /, "").split(" ")], env);
 }
 
 function changedAndPrepared(): string {
@@ -215,4 +215,23 @@ test("the same plan approved again after the main folder's code moved names no p
   const refused = verifyInBuild(pd, "alpha");
   expect(refused.code).toBe(2);
   expect(refused.reason).toBe("Protected parent Plan Approval or the delegated worktree baseline is no longer current.");
+});
+
+// The start of that Unit's build is the one a batch goes on to in a project that cannot all be read: its first start stops before.
+test("relaxed: the project grew past the size meanwhile: the line that offers to leave the folder out comes with the agent's step beside it", () => {
+  const pd = fixture(UNITS, undefined, false, null, "relaxed");
+  expect(prepare(pd, UNITS).code).toBe(0);
+  plan(pd, "alpha", "revised");
+  expect(nextDirective(pd)).toMatchObject({ kind: "ask", ask_type: "plan-approval", unit: "alpha" });
+  approveAgain(pd);
+  const { reason } = verifyInBuild(pd, "alpha");
+  mkdirSync(join(pd, "data"));
+  for (let at = 0; at < 60; at++) writeFileSync(join(pd, "data", `${at}.bin`), "x\n");
+  const handed = runNamedPrepare(pd, reason, { AIDLC_UNATTENDED: "0", AIDLC_TEST_SOURCE_MAX_ENTRIES: "40" });
+  const said = JSON.parse(handed.out) as { change_notices?: string[]; offer_note?: string };
+  const offers = (said.change_notices ?? []).filter((line) => line.startsWith("Building without a check of the project's files: "));
+  expect(offers, handed.out).toHaveLength(1);
+  expect(offers[0]).toEndWith("If that folder is not your code, tell me and I'll leave it out, so they can be checked from then on.");
+  expect(offers[0]).not.toContain("leave-out");
+  expect(said.offer_note).toMatch(/ engine source leave-out <path> --message <id>`/);
 });
