@@ -1264,9 +1264,20 @@ This stage has a **two-part structure**: planning followed by generation.
    `stage-protocol-reviewer.md`. The review is recorded against
    `code-generation-plan`, the stage's `review_artifact`; that names where the
    review is filed, not a review of the plan before it is built. For a Unit the
-   engine refuses the review request until the Step 5 files exist. Then verify
-   the unit's code and summary artifacts. Do not edit state; report the gate
-   outcome through `aidlc-orchestrate.ts`.
+   engine refuses the review request until the Step 5 files exist. For a solo
+   Unit whose approved build has not started, it also refuses until the build
+   starts. It does not wait for a review the person asked for; for a Unit built
+   before, after a jump back or a reopen with no change or redo asked, unless the
+   record shows that its plan changed since; or at the stage gate while Plan
+   Approval is off, unless the person sent the work back at that gate. It does
+   not wait where no AI-DLC hook can record the start: the plan-approval hook is
+   switched off on this machine or does not run here (other hooks ran in this work
+   and it never did, or the work went on for more than five minutes after it last
+   did), no hook ever ran for this work, or the person types the command at their
+   own terminal. A review the person asked for before that build is not the review
+   of the build: `next` still hands the build out and, once it has started and
+   something changed, names one review of the work as it is now. Then verify the unit's code and summary artifacts. Do not
+   edit state; report the gate outcome through `aidlc-orchestrate.ts`.
 
 7. **Completion** -- Present completion message and approval gate.
 
@@ -1358,9 +1369,10 @@ The stage's own approval (work without Units, or Units built stage by stage)
 names the review's open findings. Approve takes the Unit on as it is. Request
 Changes sends the person's words to the developer, who changes the Unit's source
 and tests, and a fresh review pass follows. On a Unit-major walk the Unit's
-checkpoint is the approval: its question gives the check's result and not the
-findings, which are in `code-review/reviews/`, and its Request Changes starts
-the Unit again at its first stage.
+checkpoint is the approval: the open findings of all the Unit's reviews are
+named with its question, this stage's whole review is in
+`code-review/reviews/`, and its Request Changes starts the Unit again at its
+first stage.
 
 ### Notes
 

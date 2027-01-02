@@ -1,4 +1,4 @@
-// covers: function:chatHoldsRules, function:includeHoldsRules, function:rulesHeldAsLoaded, function:recordRulesLoad, function:noteRulesDelivered, function:clearRulesDelivered, function:noteKiroIdeTurn, function:kiroIdeSteering, function:refreshKiroIdeSteering, function:trackedKiroIdeSteeringAsk, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:continue
+// covers: function:rulesHeldByChat, function:includeHoldsRules, function:rulesHeldAsLoaded, function:recordRulesLoad, function:noteRulesDelivered, function:clearRulesDelivered, function:noteKiroIdeTurn, function:kiroIdeSteering, function:refreshKiroIdeSteering, function:trackedKiroIdeSteeringAsk, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:continue
 //
 // #2023: every `next` sent the stage's whole rule bundle again (17 KB with the
 // shipped memory, 34 KB in three tool results with a grown team.md), so a long
@@ -20,8 +20,12 @@
 //     no skill loaded.
 //   - Claude Code loads them at startup, resume, clear, compact and fork, but
 //     not after a mid-chat edit, so the pointer needs the hashes the session
-//     start recorded for this chat to match the files now. A resume or fork
-//     after an edit may leave older copies in the chat: full text.
+//     start recorded for this chat to match the files now. A resume after an
+//     edit may leave older copies of that file in the chat; a fork proves
+//     nothing: full text.
+//   - Where only some files of the bundle are proven (Claude Code, Kiro IDE), a
+//     step carries the text of the others and points at the rest (#4778): one
+//     edited team.md no longer brings back every rule file on every step.
 //   - An agent Claude Code starts holds the memory as its chat last loaded it
 //     (live on 2.1.278 and 2.1.346, after a compaction too), and Claude Code
 //     saves an agent's start context over 10,000 characters to a file the agent
@@ -62,6 +66,7 @@ import {
   REPO_ROOT,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { validateDirective } from "../../core/tools/aidlc-directive.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(120_000);
@@ -405,8 +410,20 @@ function pointerOnly(delivery: { results: Printed[]; final: Printed }): boolean 
     delivery.final.rules_content === undefined;
 }
 
+// A step that carries the text of exactly `paths`, inline or in parts, and
+// points at the rest of its bundle; its note names the files it carries.
+function sentOnly(delivery: { results: Printed[]; final: Printed }, paths: string[]): boolean {
+  const carried = new Set(delivery.results.flatMap((part) => (part.rules_content ?? []).map((rule) => rule.path)));
+  const note = delivery.final.rules_held_note ?? "";
+  return delivery.final.kind === "run-stage" &&
+    /^sha256:[0-9a-f]{64}$/.test(delivery.final.rules_held ?? "") &&
+    carried.size === paths.length &&
+    paths.every((path) => carried.has(path) && note.includes(path)) &&
+    (delivery.final.rules_in_context?.length ?? 0) > paths.length;
+}
+
 describe("Claude Code: the memory the host loaded at the chat's last load", () => {
-  test("a chat that loaded these exact files gets a pointer; an edit sends the text until the next load", async () => {
+  test("a chat that loaded these exact files gets a pointer; an edited file goes out until the next load, the others once", async () => {
     const proj = await projectFor("claude");
     const sid = randomUUID();
     const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
@@ -421,8 +438,17 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     const edited = await next(proj, "claude", env);
     expect(sentInFull(edited)).toBe(true);
     expect(JSON.stringify(edited.results)).toContain("Every API change carries a contract test.");
-    // Still the text while the chat holds only the older copy.
-    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    // The chat holds an older copy of that one file: its text on every step (an
+    // old tool result can be cleared with no hook), and a pointer to the rest.
+    for (let step = 0; step < 2; step++) {
+      const after = await next(proj, "claude", env);
+      expect(sentOnly(after, [TEAM]), JSON.stringify(after.final).slice(0, 400)).toBe(true);
+      expect(JSON.stringify(after.results)).toContain("Every API change carries a contract test.");
+      expect(after.final.rules_in_context).toEqual(expect.arrayContaining([RULES, ORG, TEAM, INCEPTION]));
+      // The pointer and the text ride together only with the note that says which is which.
+      expect(validateDirective(after.final).valid).toBe(true);
+      expect(JSON.stringify(validateDirective({ ...after.final, rules_held_note: undefined }))).toContain("needs rules_held_note");
+    }
 
     // A compaction reloads the files from disk: the pointer again.
     await sessionStart(proj, "claude", sid, "compact");
@@ -447,14 +473,25 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
 
     editTeam(proj, "Release notes name every migration.");
     await sessionStart(proj, "claude", sid, "resume");
-    // The resumed chat holds the old copy beside the new one.
+    // This session start wrote the edit into the copy Claude had just read, so
+    // the load proves nothing.
     expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    // The copy is current at the next resume. The chat may hold that one file in
+    // two versions, so its text goes out; the others are as it loaded them.
+    await sessionStart(proj, "claude", sid, "compact");
+    editTeam(proj, "Release notes name every owner.");
+    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    await sessionStart(proj, "claude", sid, "resume");
+    expect(sentOnly(await next(proj, "claude", env), [TEAM])).toBe(true);
 
     const forked = randomUUID();
     await sessionStart(proj, "claude", forked, "fork");
-    expect(sentInFull(await next(proj, "claude", {
-      AIDLC_SESSION_OVERRIDE: forked, CLAUDE_CODE_SESSION_ID: forked, CLAUDECODE: "1",
-    }))).toBe(true);
+    for (let step = 0; step < 2; step++) {
+      expect(sentInFull(await next(proj, "claude", {
+        AIDLC_SESSION_OVERRIDE: forked, CLAUDE_CODE_SESSION_ID: forked, CLAUDECODE: "1",
+      }))).toBe(true);
+    }
 
     const other = randomUUID();
     await sessionStart(proj, "claude", other, "startup");
@@ -511,6 +548,20 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     expect(pointerOnly(await next(proj, "claude", env))).toBe(true);
   });
 
+  test("an edited file too large to ride beside its step comes in parts, and the step still points at the rest", async () => {
+    const proj = await projectFor("claude");
+    const sid = randomUUID();
+    const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
+    await sessionStart(proj, "claude", sid, "startup");
+    editTeam(proj, Array.from({ length: 400 }, (_, i) => `Service ${i + 1} names its on-call owner, its runbook and its dashboard.`).join("\n- "));
+    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    const after = await next(proj, "claude", env);
+    expect(after.results.length).toBeGreaterThan(1);
+    expect(after.final.rules_content).toBeUndefined();
+    expect(sentOnly(after, [TEAM])).toBe(true);
+    expect(JSON.stringify(after.results)).toContain("Service 400 names its on-call owner");
+  });
+
   test("an import that does not name a rule file of the stage: the text", async () => {
     const proj = await projectFor("claude");
     editTeam(proj, "Pair on every schema change.");
@@ -523,7 +574,7 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     }))).toBe(true);
   });
 
-  test("a stub that imports the memory files themselves holds org.md without AI-DLC's own rules: the text", async () => {
+  test("a stub that imports the memory files themselves holds org.md without AI-DLC's own rules: their text on every step", async () => {
     const proj = await projectFor("claude");
     const stub = join(proj, ".claude", "rules", "aidlc.md");
     writeFileSync(stub, readFileSync(stub, "utf-8").replaceAll("aidlc/.aidlc-engine/active-memory/", "aidlc/spaces/default/memory/"));
@@ -531,7 +582,7 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
     await sessionStart(proj, "claude", sid, "startup");
     expect(sentInFull(await next(proj, "claude", env))).toBe(true);
-    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    expect(sentOnly(await next(proj, "claude", env), [RULES])).toBe(true);
   });
 
   test("an update that rewords AI-DLC's own rules mid-chat: the text until the chat next loads them, a resume included", async () => {
@@ -545,16 +596,16 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     const changed = await next(proj, "claude", env);
     expect(sentInFull(changed)).toBe(true);
     expect(JSON.stringify(changed.results)).toContain(REWORDED);
-    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    expect(sentOnly(await next(proj, "claude", env), [RULES])).toBe(true);
     // A resume replays the chat as it was, the older wording in it.
     await sessionStart(proj, "claude", sid, "resume");
-    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    expect(sentOnly(await next(proj, "claude", env), [RULES])).toBe(true);
     // A compaction loads the copy again, which now starts with the new wording.
     await sessionStart(proj, "claude", sid, "compact");
     expect(pointerOnly(await next(proj, "claude", env))).toBe(true);
   });
 
-  test("a copy of org.md the session start could not write: the text, never a pointer", async () => {
+  test("a copy of org.md the session start could not write: its text and AI-DLC's own rules on every step", async () => {
     const proj = await projectFor("claude");
     const copyOrg = join(proj, "aidlc", ".aidlc-engine", "active-memory", "org.md");
     rmSync(copyOrg, { force: true });
@@ -563,7 +614,8 @@ describe("Claude Code: the memory the host loaded at the chat's last load", () =
     const env = { AIDLC_SESSION_OVERRIDE: sid, CLAUDE_CODE_SESSION_ID: sid, CLAUDECODE: "1" };
     await sessionStart(proj, "claude", sid, "startup");
     expect(sentInFull(await next(proj, "claude", env))).toBe(true);
-    expect(sentInFull(await next(proj, "claude", env))).toBe(true);
+    // Neither reached the chat: both come from that copy.
+    expect(sentOnly(await next(proj, "claude", env), [RULES, ORG])).toBe(true);
   });
 });
 
@@ -933,7 +985,7 @@ async function kiroIdeProject(): Promise<string> {
 }
 
 describe("Kiro IDE: the chat holds the steering file it captured when it started", () => {
-  test("the memory text goes into the gitignored steering file; a chat that started with it gets the pointer, an edit the text", async () => {
+  test("the memory text goes into the gitignored steering file; a chat that started with it gets the pointer, an edited file its text", async () => {
     const proj = await kiroIdeProject();
     const steering = readFileSync(join(proj, ...STEERING), "utf-8");
     expect(steering).toMatch(/^---\ninclusion: always\n---\n/);
@@ -959,12 +1011,14 @@ describe("Kiro IDE: the chat holds the steering file it captured when it started
     expect(bytesBesidePersona(held)).toBeLessThan(8_000);
     expect(pointerOnly(await next(proj, "kiro-ide", inKiroIde(sid)))).toBe(true);
 
-    // The chat keeps the copy it started with: after an edit, the text every step.
+    // The chat keeps the copy it started with: after an edit, that file's text every step.
     editTeam(proj, "Every queue has a dead-letter alarm.");
     const edited = await next(proj, "kiro-ide", inKiroIde(sid));
     expect(sentInFull(edited)).toBe(true);
     expect(JSON.stringify(edited.results)).toContain("Every queue has a dead-letter alarm.");
-    expect(sentInFull(await next(proj, "kiro-ide", inKiroIde(sid)))).toBe(true);
+    const after = await next(proj, "kiro-ide", inKiroIde(sid));
+    expect(sentOnly(after, [TEAM]), JSON.stringify(after.final).slice(0, 400)).toBe(true);
+    expect(JSON.stringify(after.results)).toContain("Every queue has a dead-letter alarm.");
     await kiroIdeStop(proj, sid);
 
     // That step wrote the new text into the file, so a chat that starts now holds it.
@@ -975,9 +1029,9 @@ describe("Kiro IDE: the chat holds the steering file it captured when it started
     expect(pointerOnly(await next(proj, "kiro-ide", inKiroIde(later)))).toBe(true);
     await kiroIdeStop(proj, later);
 
-    // Going back to the older chat starts nothing new for it: still the text.
+    // Going back to the older chat starts nothing new for it: still that file's text.
     await kiroIdePrompt(proj, sid);
-    expect(sentInFull(await next(proj, "kiro-ide", inKiroIde(sid)))).toBe(true);
+    expect(sentOnly(await next(proj, "kiro-ide", inKiroIde(sid)), [TEAM])).toBe(true);
   });
 
   // A second run reported on #2167 piped most steps through a filter that
@@ -1021,7 +1075,7 @@ describe("Kiro IDE: the chat holds the steering file it captured when it started
     await kiroIdeStop(proj, sid);
   });
 
-  test("two chats at once: the text unless every chat with an open turn holds the same file", async () => {
+  test("two chats at once: a file's text unless every chat with an open turn holds it as it is now", async () => {
     const proj = await kiroIdeProject();
     const a = kiroChat();
     await kiroIdePrompt(proj, a);
@@ -1041,7 +1095,7 @@ describe("Kiro IDE: the chat holds the steering file it captured when it started
     const c = kiroChat();
     await kiroIdePrompt(proj, c);
     expect(sentInFull(await next(proj, "kiro-ide", inKiroIde(c)))).toBe(true);
-    expect(sentInFull(await next(proj, "kiro-ide", inKiroIde(c)))).toBe(true);
+    expect(sentOnly(await next(proj, "kiro-ide", inKiroIde(c)), [TEAM])).toBe(true);
     // A's turn ends: C alone runs, and C holds the file.
     await kiroIdeStop(proj, a);
     expect(pointerOnly(await next(proj, "kiro-ide", inKiroIde(c)))).toBe(true);

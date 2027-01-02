@@ -1107,7 +1107,7 @@ describe("what the engine names while a plan waits", () => {
 // A project whose files cannot all be read (a very large repository, a link
 // that loops) is no stop when Guard Policy is relaxed or off, or plan approval
 // is off: the plan is asked about, or built as written, and the build starts
-// with one line. Strict with plan approval on still names the repair.
+// with one line. Strict with plan approval on still says what stands in the way.
 describe("a project whose files cannot all be read", () => {
   function unreadable<T>(run: () => T): T {
     const before = process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES;
@@ -1150,13 +1150,13 @@ describe("a project whose files cannot all be read", () => {
     });
   });
 
-  test("strict with plan approval on still says what to repair before asking", () => {
+  test("strict with plan approval on still says what stands in the way before asking", () => {
     const proj = project("strict");
     unreadable(() => {
       writePlan(proj);
       const stopped = next(proj);
       expect(stopped.kind, JSON.stringify(stopped)).toBe("error");
-      expect(stopped.message).toContain("cannot be presented");
+      expect(stopped.message).toStartWith("I can't ask you to approve the plan yet. ");
     });
   });
 

@@ -18,8 +18,10 @@ import {
   seededRecordDir, seededStateFile,
 } from "../harness/fixtures.ts";
 import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { personLinesForRelay } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { inputsNote, planNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
-import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { carryPendingPersonLines, pendingPersonLinesPath, sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import { HOOK_PRE_DISPATCH_ENV, withAuditLock } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
   finishedAtCodeGeneration, openCodeGenerationGate, openRecoveryQuestion, reply as replyAfterFinish, runNamed, STATES,
@@ -168,6 +170,40 @@ describe("t-lines-said-before-they-reply: the lines the person must hear ride ch
     // The person wrote after a step carried it: it was said, so it goes.
     personWrites(proj);
     expect(pendingPersonLines(proj, SESSION).lines).not.toContain(reply);
+  });
+
+  // Two places ask how long a line has waited: the read for a step, and the carry into the person's next turn.
+  test.each(["as a step reads it", "as it is carried into their next turn"])("a line waits 15 minutes and no longer, %s, but for one kept for the reply and the offer a build's start keeps", (place) => {
+    const proj = project();
+    const [ordinary, kept] = ["An ordinary line.", "A line kept for the reply."];
+    const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
+    const path = pendingPersonLinesPath(proj, SESSION);
+    const waiting = (minutes: number): string[] => {
+      addPendingPersonLines(proj, SESSION, [ordinary, offer]);
+      addPendingPersonLines(proj, SESSION, [kept], { forReply: true });
+      const saved = JSON.parse(readFileSync(path, "utf-8")) as { lines: { line: string; at: number }[] };
+      for (const line of saved.lines) line.at -= minutes * 60 * 1000;
+      writeFileSync(path, JSON.stringify(saved));
+      // The carry writes what it keeps, so the record itself is read after it, by no rule of age.
+      if (place === "as a step reads it") return pendingPersonLines(proj, SESSION).lines;
+      carryPendingPersonLines(proj, SESSION, { afterPrompt: true });
+      return (JSON.parse(readFileSync(path, "utf-8")) as { lines: { line: string }[] }).lines.map(({ line }) => line);
+    };
+    expect(waiting(16)).toEqual([offer, kept]);
+    writeFileSync(path, "{}");
+    expect(waiting(14)).toEqual([ordinary, offer, kept]);
+  });
+
+  // The lines a prompt hook on Kiro hands over with a command it ran itself, where no step of the engine runs.
+  test("the offer to leave a folder out goes with a typed command's output, and not once the list leaves the folder out", () => {
+    const proj = project();
+    const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
+    expect(addPendingPersonLines(proj, SESSION, ["An ordinary line.", offer])).toBe(true);
+    const handed = (): string | undefined => personLinesForRelay(proj, SESSION, { source: "read-only-flag" })?.lead;
+    expect(handed()).toContain(offer);
+    writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
+    expect(handed()).toContain("An ordinary line.");
+    expect(handed()).not.toContain("leave it out");
   });
 
   test("a line kept for the reply that no step carried follows the person into their next turn", () => {

@@ -160,6 +160,10 @@ function seedGitRepo(dir: string): string {
 // Drive a state subcommand with the unrelated guards bypassed (bare fixtures
 // don't satisfy them) - mirrors t205's guarded(). The source-freshness guard
 // under test stays ON unless a scenario sets its own off-switch.
+// The way through for a changed path that is not the person's code: they say so, and AI-DLC leaves it out.
+const NOT_SOURCE = "a path that is not source (a tool's cache, a build output, a folder that is not this project's code) can be left out of the " +
+  "source checks: say so and I'll do it.";
+
 function guarded(
   proj: string,
   args: string[],
@@ -2380,7 +2384,7 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     expect(stale.rc).toBe(1);
     expect(stale.out).toContain("project source changed after");
     expect(stale.out).toContain("apps/web/.jest-cache/haste-map-abc");
-    expect(stale.out).toContain('naming it under \\"exclude\\" in .aidlc-source-paths.json');
+    expect(stale.out).toContain(NOT_SOURCE);
     const requests = reviewRequestCount(proj);
     sourceRegistry(proj, { exclude: ["apps/web/.jest-cache"] });
     const done = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"]);
@@ -2400,7 +2404,7 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     expect(spent.rc).toBe(1);
     expect(spent.out).toContain("SOURCE_RECOVERY_SPENT");
     expect(spent.out).toContain("apps/web/.jest-cache/haste-map-abc");
-    expect(spent.out).toContain('naming it under \\"exclude\\" in .aidlc-source-paths.json');
+    expect(spent.out).toContain(NOT_SOURCE);
     sourceRegistry(proj, { exclude: ["apps/web/.jest-cache"] });
     const done = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"]);
     expect(done.rc, done.out).toBe(0);
@@ -2892,10 +2896,40 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     );
     const r = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"]);
     expect(r.rc).not.toBe(0);
-    expect(r.out).toContain("reviewed source boundary could not be fingerprinted");
-    expect(r.out).toContain(".aidlc-source-paths.json");
+    const FRESH = `, then record a fresh review by ${REVIEWER}.`;
+    const SAID = "the reviewed source boundary could not be fingerprinted, so this is not evidence that application source changed. ";
+    const BY_HAND = `${SAID}Repair .aidlc-source-paths.json or the workspace source boundary${FRESH}`;
+    // The project can be read again, so no path stands in the way: the fresh review is what is left.
+    expect(r.out).toContain(BY_HAND);
+    const approve = (env: Record<string, string>): string =>
+      guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], env).out;
+    expect(approve({ AIDLC_UNATTENDED: "1" })).toContain(BY_HAND);
+    // It cannot be read now either.
+    mkdirSync(join(proj, "data", "cache"), { recursive: true });
+    const unread = { AIDLC_TEST_SOURCE_MAX_DIRECTORIES: "1" };
+    expect(approve(unread)).toContain(`${SAID}Repair the path doctor names, or leave it out if the person says it is not their code${FRESH}`);
+    // Nobody to say so: the run stops there, with nothing left for it to do and no list written.
+    const nobody = approve({ ...unread, AIDLC_UNATTENDED: "1" });
+    expect(nobody).toContain(`Refusing to complete \\"code-generation\\": ${SAID}Only the person can say whether the path that stops it (doctor names it) ` +
+      "is not their code, and nobody attends this run: stop here and name the path in your report.");
+    expect(nobody).not.toContain(FRESH);
+    expect(nobody).not.toContain(".aidlc-source-paths.json");
+    expect(existsSync(join(proj, ".aidlc-source-paths.json"))).toBe(false);
     expect(r.out).not.toContain("project source changed after");
     expect(r.out).not.toContain("revert the source change");
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
+
+  test("a sound review and a project that cannot be read now: they are sent to doctor, and a run nobody attends stops there", () => {
+    recordReview(proj);
+    mkdirSync(join(proj, "data", "cache"), { recursive: true });
+    const approve = (env: Record<string, string>): string =>
+      guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_TEST_SOURCE_MAX_DIRECTORIES: "1", ...env }).out;
+    const SAID = `the project source could not be read on this machine to check it against the review by ${REVIEWER}; nothing is known to have changed. `;
+    expect(approve({})).toMatch(new RegExp(`${SAID.replace(".", "\\.")}Run .{1,20} --doctor.{1,3}, which names the path that could not be read, fix that path, then try again\\.`));
+    const nobody = approve({ AIDLC_UNATTENDED: "1" });
+    expect(nobody).toContain(`${SAID}Only the person can say whether the path that stops it (doctor names it) is not their code, and nobody attends this run: ` +
+      "stop here and name the path in your report.");
+    expect(nobody).not.toContain("fix that path");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("a true advance replay stays idempotent even if source later changes", () => {
@@ -3637,7 +3671,7 @@ describe("t314 multi-unit source attribution", () => {
 
   // #2244: a tool cache the project does not ignore is rewritten by the test
   // run during the stage. No Unit can sensibly claim it, and the refusal says the
-  // way: name the folder under "exclude" in .aidlc-source-paths.json. That
+  // way: the folder is left out by the list in .aidlc-source-paths.json. That
   // way was a dead end mid-stage: the baseline still listed the cache
   // (read as deleted) and the registry file was itself an unclaimed addition, so
   // the next approve spent a recovery review and the one after was refused again.
@@ -3660,7 +3694,19 @@ describe("t314 multi-unit source attribution", () => {
     expect(refused.rc).toBe(1);
     expect(refused.out).toContain("5 changes made during Code Generation that no Unit's review covers");
     expect(refused.out).toContain("apps/web/.jest-cache/haste-map-abc");
-    expect(refused.out).toContain('under \\"exclude\\" in .aidlc-source-paths.json');
+    expect(refused.out).toContain(NOT_SOURCE);
+    // The agent's step on a yes stands beside the refusal, not in it.
+    const { error, offer_note: step } = JSON.parse(refused.out.trim().split("\n").at(-1) ?? "") as { error: string; offer_note: string };
+    expect(error).not.toContain("leave-out");
+    expect(step).toContain(" engine source leave-out <path> --message <id>`");
+    // Nobody to say so: the run stops there, and the paths are in the line. The other two ways stay the agent's.
+    const nobody = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_UNATTENDED: "1" });
+    expect(nobody.rc).toBe(1);
+    expect(nobody.out).toContain('Refusing to complete \\"code-generation\\": 5 changes made during Code Generation');
+    expect(nobody.out).toContain("a change nobody meant is undone; for a path that is neither, stop here and name it in your report: whether it is not " +
+      "this project's code only the person can say, and nobody attends this run.");
+    expect(nobody.out).not.toContain(".aidlc-source-paths.json");
+    expect(nobody.out).not.toContain("offer_note");
     expect(refused.out).not.toContain("aidlc-log.ts");
     expect(refused.out).not.toContain("RFC");
     const requests = reviewRequestCount(proj);
@@ -3810,9 +3856,7 @@ describe("t314 multi-unit source attribution", () => {
     // A recorded repo's path prints as repo-a/gamma.ts, but a manifest takes the
     // repo and the path as two fields, so the line does not say to copy it.
     expect(refused.out).not.toContain("exactly as");
-    // The line names the registry file of the path's own repo folder: the
-    // top-level file does not reach a recorded repo's paths.
-    expect(refused.out).toContain('under \\"exclude\\" in the .aidlc-source-paths.json of the path\'s own folder (repo-a/.aidlc-source-paths.json)');
+    expect(refused.out).toContain(NOT_SOURCE);
     recordReview(proj, "code-generation", REVIEWER, "alpha", "READY", [
       { repo: "repo-a", path: "alpha.ts" },
       { repo: "repo-a", path: "gamma.ts" },

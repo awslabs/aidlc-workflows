@@ -492,8 +492,14 @@ When a Unit's files are written and its remaining step is a review or completion
 record, Code Generation keeps a `run-stage` directive naming that Unit and
 carries the exact commands in `unit_record_step` (also its `gate_note`). The
 conductor runs those commands and `next`, without rebuilding the stage body or
-presenting the whole stage's gate. Normal directive publication refreshes stale
-state authority before the Plan Approval hook sees the command. Normal plan
+presenting the whole stage's gate. For a solo Unit after its first attempt, where
+the build-start check applies, a review recorded before an ordered build has
+started is no proof of that build: the build is handed out, not the completion.
+Once it has started, something changed since that review, and the attempt's one
+recovery review is still free, `next` prints the request for one review of the
+work as it is now before it names the completion.
+Normal directive publication refreshes stale state authority before the Plan
+Approval hook sees the command. Normal plan
 routing still applies: a changed or unapproved plan gets its repair or approval
 step instead of a completion command. Unit artifacts, fresh review, and the
 completion receipt keep their existing checks. Other stages retain their short
@@ -534,7 +540,10 @@ only before the work it describes keeps its own order in the step
 A rules part (`load-steering`) never takes them; its `run-stage` does. They
 belong to the person's current turn: a newer prompt on the work, or fifteen
 minutes with no prompt hook, drops them, so a line never surfaces later or in
-another chat. A step that carried them marks them handed in the record, and they
+another chat. The one ordinary line with no time limit is the offer to leave a
+folder out that the plan-approval guard hook keeps as a build starts
+(`personLineAged`): it is said with the next step the agent speaks from, however
+long that build ran. A step that carried them marks them handed in the record, and they
 ride no later step; when the agent leaves that step for a skip before the person
 writes again (the stage is reported skipped, as when they said "skip it" with
 their yes), they wait again for the next step the agent speaks from, so a project
@@ -568,13 +577,16 @@ again, unless the line still waits there and was never shown. A run with
 stage whose documents no longer match the fingerprint its last finished review
 recorded (`sumMovedSince`) is said as changed since, up to three documents by
 name where their writes are on record; the line of the chat that finished the
-stage never says it. On Claude Code's interactive CLI, where the agent
+stage never says it. The step that brings a Unit's own approval question does not
+carry this line: `bolt checkpoint` hands on what that question does not name
+itself. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
 a question (that `log decision`, but for the plan approval batch, the step of a
-question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`), else the gate's box under its question, or the Stop
-hook when the turn ends. Once that call has handed it to the shell hook it waits as
+question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`, whose own line on open points goes in its box when it fits), else the gate's box under its question, or the Stop
+hook when the turn ends. The agent gets it with the person's next message, which may answer it
+([`record-human-turn.ts`](06-hooks-and-tools.md)). Once that call has handed it to the shell hook it waits as
 an ordinary marked line does: fifteen minutes, and with the next step the agent
 speaks from if that hook did not show it. In a run where the person approves each checkpoint those
 lines stay on their own step. When a file a landing settled by hand landed as
@@ -585,7 +597,8 @@ said their change was kept names only the files that were.
 On Claude Code's interactive CLI an ordinary kept line its writer marks `tool`
 (the move forward's line, or the line that a build's look at a team's repository
 did not answer) is shown by the shell hook after the command that wrote it, and
-that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
+that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay)), so the agent
+gets it with the person's next message too;
 an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s
 `selection_note` and `onboard_note`) is said by the stage as soon as it gets
@@ -1439,7 +1452,16 @@ question (or present it when they answer nothing). When `ask` returns
 leave out of its build), `changed_files` (the files the person brought that the
 build changed or deleted, with the way back) or `check_offer` (a stage's review
 passes are spent and its reviewed work changed after the last review), say each
-line just before the question. The human's reply
+line just before the question. `ask` also returns, in `change_notices`, the line
+naming the review points a plain Approve leaves open (`unitQuestionLine`), or
+leaves that line, in Claude Code's terminal, to the question box, which shows it
+under the question, or to the shell hook when it does not fit there
+(`unitLineGoesInBox`); with `earlier_reply` `ask` says no such line. The line that
+waits on stages Construction finished over open points (`keepLeftOpenLine`) is left
+to this checkpoint by its step: it goes without each stage of the Unit whose every
+point this line names (`leaveNamedPointsToQuestion`), and what is left of it comes
+with `ask` too, or with a `verify` that does not pass; where a hook shows such
+lines, it stays kept for the hook instead. The human's reply
 to this checkpoint question authorizes the action the conductor reads from it, in that chat or a
 new one: with no question of its own, a new chat's reply is kept for the
 checkpoint question another chat asked, while it is the newest question asked

@@ -834,9 +834,9 @@ dynamic per workflow position.
    brief verbatim. On harnesses whose agent definitions declare native preload
    of the full active-space memory tree (Kiro CLI `resources`), deliver the
    rule bundle through that preload instead of pasting it; every other harness
-   retains the verbatim-paste contract. When `run-stage` carries `rules_held`
-   instead of `rules_content`, the chat already holds the bundle and the
-   directive does not repeat it: paste nothing for the rules and name
+   retains the verbatim-paste contract. When `run-stage` carries `rules_held`,
+   the chat already holds the bundle, or all of it but the files
+   `rules_held_note` names: paste nothing for the rules and name
    `directive.stage_file` in the brief, because every harness that sends
    `rules_held` gives them to its registered agents itself (on Codex the
    rule-delivery hook appends the exact bundle of the stage that path names;
@@ -1403,8 +1403,11 @@ change. See
    `awaiting-approval` or `revised` report's reply, or `next` showing it again)
    carries that line in its `change_notices`, said just before the approval
    question, so the brief does not print it; the brief kept for the gate holds
-   it after the brief. A Unit's Construction checkpoint and a
-   per-stage team Unit gate show no such line. At the one question whose
+   it after the brief. A per-stage team Unit gate shows no such line. At a
+   Unit's Construction checkpoint the line comes with its question (`bolt checkpoint
+   --action ask`): it may be all the person reads of the Unit's reviews, so it names each
+   finding with the start of its text however many there are, and with its stage
+   when that approval decides more than one reviewed stage. At the one question whose
    approval also covers later stages (Unit by Unit with Unit checkpoints off),
    the brief shows each later stage's review with an open finding or that did
    not finish, after the stage's own, and the line names what that one Approve
@@ -1423,7 +1426,9 @@ change. See
    So does the Construction checkpoint of a Unit worked alone Unit by Unit, or of
    the skeleton, whose one approval decides its whole walk
    (`checkpointGateStages` gives both the brief and the approval the same
-   stages); there the brief's Approve option says what it leaves open. Reviewer dispatch context is always Unit-filtered.
+   stages), with the line naming what that Approve leaves open; the brief's Approve
+   option says it too wherever that line is not left to the question box
+   (`unitLineGoesInBox`). Reviewer dispatch context is always Unit-filtered.
    On `adversarial`: READY → run the learnings ritual only when its module is listed, then proceed to the gate.
    NOT-READY with iterations remaining below `reviewer_max_iterations` (default
    2) → the lead agent re-runs to address the findings and the reviewer
@@ -1526,14 +1531,17 @@ instead of another request. With Construction checkpoints on, a Unit whose
 code or documents changed after their review gets that recovery again each
 time the person approves the Unit, and under `relaxed` and `off`, where such a
 change is accepted, a review of that Unit is the same one recovery. A review
-the person asked for (the conductor passes `--person-asked`, and they spoke
-since the last decision and since that review was last requested) is never
-refused, under every Guard Policy: the conductor records it the first time they
-ask, the request row carries `Person Asked` and their words, and the budget and
-the recovery bound only the passes the conductor starts on its own. When they
-spoke but the flag is missing, the refusal is the conductor's step: it names
-the flag first, then the usual way on if they did not ask, and puts no question
-to the person.
+the person asked for (the conductor passes `--person-asked` and names with
+`--message` the message they asked in: sent since that review was last
+requested, and one the message proof's request form proves (`proveMessage` in
+`aidlc-message-store.ts`)) is never refused, under every Guard Policy: the
+conductor records it the first time they ask, the request row carries `Person
+Asked` and their words, and the budget and the recovery bound only the passes
+the conductor starts on its own. A review the person puts before an ordered
+build leaves the one recovery to the review of that build. When they spoke since
+the last decision and since that review was last requested but the flag is
+missing, the refusal is the conductor's step: it names the flag first, then the
+usual way on if they did not ask, and puts no question to the person.
 After Request Changes at a stage gate the count usually starts again from the
 rejection, and the conductor re-reviews the revision before it reports
 revised, with no `next` in between: the rejection's reply names that request's

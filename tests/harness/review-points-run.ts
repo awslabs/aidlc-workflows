@@ -2,7 +2,8 @@
 // finishes the stage by itself (#4072): a seeded Construction workflow, driven
 // through the real tools and hooks in chats of its own, and what each chat keeps
 // for the person's reply. Used by t-autonomous-review-points-line.test.ts,
-// t-review-points-at-pick-up.test.ts and t-review-points-changed-since.test.ts.
+// t-review-points-at-pick-up.test.ts, t-review-points-changed-since.test.ts and
+// t-shown-lines-told-to-the-agent.test.ts.
 
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import { expect } from "bun:test";

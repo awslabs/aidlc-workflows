@@ -1299,6 +1299,8 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
     expect(r.status, r.out).toBe(0);
     expect(waiting(p)).toBe(0);
     expect(pendingPersonLines(p, CHAT).lines).toContain("Moved to the next stage.");
+    // No one read the line it took off, so it is none of the lines the agent is told the person was shown.
+    expect(readFileSync(pendingPersonLinesPath(p, CHAT), "utf-8")).not.toContain("shown\\u0000");
   });
 
   test("where no chat can hold AI-DLC's own line, the agent is handed its whole line", () => {

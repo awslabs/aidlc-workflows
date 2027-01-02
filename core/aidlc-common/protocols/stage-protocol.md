@@ -902,9 +902,9 @@ Read it in the order listed.
    brief verbatim. On harnesses whose agent definitions declare native preload
    of the full active-space memory tree (Kiro CLI `resources`), deliver the
    rule bundle through that preload instead of pasting it; every other harness
-   retains the verbatim-paste contract. When `run-stage` carries `rules_held`
-   instead of `rules_content`, the chat already holds the bundle and the
-   directive does not repeat it: paste nothing for the rules and name
+   retains the verbatim-paste contract. When `run-stage` carries `rules_held`,
+   the chat already holds the bundle, or all of it but the files
+   `rules_held_note` names: paste nothing for the rules and name
    `directive.stage_file` in the brief, because every harness that sends
    `rules_held` gives them to its registered agents itself (on Codex the
    rule-delivery hook appends the exact bundle of the stage that path names;

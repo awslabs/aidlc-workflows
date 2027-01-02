@@ -23,7 +23,7 @@ import { dirname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { earlyStartBrought, UPDATE_COMMIT_ASK, updateCommitAskedMark } from "./aidlc-unit-teams.ts";
-import { MESSAGES_LEFT_OUT_LEAD, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { changeShownPersonLines, isOpenPointsLine, MESSAGES_LEFT_OUT_LEAD, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { remoteBranchCopies } from "./aidlc-brought-files.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -66,7 +66,7 @@ import {
   readPlanApprovalRuntimeRecord,
   readProtectedQuestion,
   readWorkspaceSourceSnapshot,
-  recordedSourceListingUnderCurrentBoundary,
+  recordedSourceListingForCompare,
   rejectionAtRunFloor,
   rejectionIsFreshAttempt,
   removePlanApprovalRuntimeRecord,
@@ -138,6 +138,8 @@ import {
   noReplySince, PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
 } from "./aidlc-message-store.ts";
 import { openPlanQuestion, planQuestionWindow } from "./aidlc-question-store.ts";
+import { buildOfferOver } from "./aidlc-source-offer.ts";
+import { restartAheadLine } from "./aidlc-swarm-source.ts";
 import {
   askedQuestionFields,
   boxQuestionId,
@@ -150,7 +152,7 @@ import {
   recordedQuestion,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
+import { APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, isOneOfChoices, pickerOffersChoices } from "./aidlc-reply-reader.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
 import { type PlanApprovalSetting, planApprovalMemoryLockRefusal, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
 import type {
@@ -651,7 +653,8 @@ function targetView(projectDir: string, unit: string | null, under: readonly str
  * that start counts from what it held when it joined, as the stage's own
  * baseline counts it (withRepoBaselineAdditions). The files the plans approved since
  * that start name are their own build, not something that ran ahead, and
- * AI-DLC's own files (an update the person took) are nobody's, nor is a file
+ * AI-DLC's own files (an update the person took) are nobody's, nor is what the
+ * list leaves out now (recordedSourceListingForCompare), nor a file
  * exactly as the remote branch of its own repository holds it (a teammate's
  * commit pulled, a checkout as cloned: remoteBranchCopies). Nothing
  * is said when the start is not on record or cannot be read, or nothing changed.
@@ -687,9 +690,9 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
       start = recorded;
     }
     if (start === null) return null;
-    start = recordedSourceListingUnderCurrentBoundary(start, current.listing);
     const joined = withRepoBaselineAdditions(projectDir, STAGE, { state: "ready", listing: start }, events, last);
     if (joined.state !== "ready") return null;
+    const base = recordedSourceListingForCompare(projectDir, joined.listing, current);
     // The plans approved since this stage started: what they name is their build.
     const approved: Array<string | null> = [];
     for (let index = rows.length - 1; index >= 0 && rows[index].event !== "STAGE_STARTED"; index--) {
@@ -701,19 +704,19 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
         path === entry || path.startsWith(`${entry}/`) || (!entry.includes("/") && path.split("/").at(-1) === entry));
     // A file an early start's branch brought is where the build started: as it was then.
     const now = new Map(current.listing);
-    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(joined.listing, current.listing))) {
-      const was = joined.listing.get(key);
+    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(base, current.listing))) {
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
     // A file the remote branch of its own repository holds as it is now reads as the start had it.
-    for (const [key, copy] of remoteBranchCopies(projectDir, joined.listing, current.listing, sourceListingChangedKeys(joined.listing, current.listing))) {
+    for (const [key, copy] of remoteBranchCopies(projectDir, base, current.listing, sourceListingChangedKeys(base, current.listing))) {
       if (!copy.held) continue;
-      const was = joined.listing.get(key);
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
-    const changed = sourceChangedOutsideAidlc(projectDir, joined.listing, now).filter((path) => !theirBuild(path));
+    const changed = sourceChangedOutsideAidlc(projectDir, base, now).filter((path) => !theirBuild(path));
     if (changed.length === 0) return null;
     return changed.length === 1
       ? `Already changed before you approved: ${renderChangedPaths(changed)}.`
@@ -919,7 +922,8 @@ function planLines(summary: readonly string[], planPath: string): string[] {
 // human-turn hook takes them off again, so every record reads the box as the
 // agent asked it.
 
-// Claude Code shows this many characters of a box's question and cuts the rest.
+// Claude Code 2.1.358 shows a box's question of this many characters whole. A
+// longer one, past about 2,000, it refuses, and no box opens.
 const BOX_QUESTION_MAX_CHARS = 2000;
 
 interface BoxQuestion {
@@ -1156,9 +1160,11 @@ export function inCodexTerminal(session: string | null | undefined): boolean {
 // the question exists (126 recorded interactive gate questions ran 30 to 77
 // characters). Of the gate's lines, in order, each whole one that fits beside
 // it goes to the box; the rest stay on the step, said before the question.
+// `beside` is what that question holds on top of its own words (a Unit's holds
+// the whole check command).
 const GATE_QUESTION_ROOM = 500;
-export function gateLinesThatFit(lines: readonly string[]): string[] {
-  let left = BOX_QUESTION_MAX_CHARS - GATE_QUESTION_ROOM;
+export function gateLinesThatFit(lines: readonly string[], beside = 0): string[] {
+  let left = BOX_QUESTION_MAX_CHARS - GATE_QUESTION_ROOM - beside;
   return lines.filter((line) => {
     if (line.length + 2 > left) return false;
     left -= line.length + 2;
@@ -1219,6 +1225,105 @@ function engineQuestionBox(projectDir: string, session: string, question: string
     boxQuestionId(projectDir, session, question) !== null;
 }
 
+// The Unit whose approval this chat's open question asks for (its Construction
+// checkpoint). A batch's approval is a question of the same kind over several Units.
+function unitQuestion(projectDir: string, session: string): string | null {
+  const open = readProtectedQuestion(projectDir, session);
+  return open?.kind === "checkpoint-approval" && open.target.kind === "unit" && typeof open.target.unit === "string"
+    ? open.target.unit : null;
+}
+
+// The Unit a box asks the approval of: this chat's open question, in a box that
+// offers its choices, each read as the answer's reader reads one. A further choice
+// the agent put beside them closes nothing: the answer to any box of this chat is
+// kept as that question's reply (recordProtectedHumanResponse).
+function unitAsked(projectDir: string, session: string, box: BoxQuestion): string | null {
+  return APPROVAL_GATE_CHOICES.every((choice) => box.picker.options?.some((label) => isOneOfChoices(label, [choice])))
+    ? unitQuestion(projectDir, session) : null;
+}
+
+/**
+ * What the hook answers to the box of a Unit's checkpoint, worked out as the box
+ * opens (unitQuestionLine), so the same question shown again has it again: one of
+ * two. `updatedInput` is the box with the line of what a plain Approve leaves open
+ * under the agent's question; nothing matches that question's text
+ * (askConstructionCheckpoint records none), so the answer keeps the box as shown.
+ * `refusal` is what the agent is told where the two do not fit. The review brief
+ * left the line to the box, so it is not dropped: the agent hears how many
+ * characters the line leaves its question, never under 500 and the check command
+ * (unitLineGoesInBox). Null for any other box and on any failure, so the box goes
+ * out as the agent wrote it.
+ */
+export function unitQuestionBoxAnswer(
+  projectDir: string,
+  toolInput: unknown,
+  session: unknown,
+): { updatedInput: Record<string, unknown> } | { refusal: string } | null {
+  try {
+    const box = singleBoxQuestion(toolInput);
+    if (box === null || typeof session !== "string" || session === "") return null;
+    return forPayloadChat(projectDir, session, () => {
+      const unit = unitAsked(projectDir, session, box);
+      if (unit === null) return null;
+      // Loaded only for a Unit's own box.
+      const { unitLineGoesInBox, unitQuestionLine } = require("./aidlc-review-brief.ts") as typeof import("./aidlc-review-brief.ts");
+      const { line } = unitQuestionLine(projectDir, unit);
+      // An answered box comes back to the agent as shown, so its next question may hold the line already.
+      if (line === null || box.question.includes(line) || !unitLineGoesInBox(projectDir, line)) return null;
+      const under = `\n\n${line}`;
+      const room = BOX_QUESTION_MAX_CHARS - under.length;
+      if (box.question.length > room) {
+        // Two questions in one box, or other choices, would go out with no line at all.
+        return {
+          refusal: `With the open review points this question is too long for one box. Ask one question of at most ${room} characters, ` +
+            "with the same choices; say the rest in the chat.",
+        };
+      }
+      // On the person's screen from here on: marked now, as none of AI-DLC's hooks runs on Esc (gateNoticeBoxInput).
+      changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
+      return { updatedInput: { ...(toolInput as Record<string, unknown>), questions: [{ ...box.entry, question: box.question + under }] } };
+    });
+  } catch {
+    return null;
+  }
+}
+
+// The answer to a Unit's own box that showed its line: the kept copy comes off the
+// chat's list, so the turn's end does not show it again.
+function unitLineShown(projectDir: string, toolInput: unknown, session: unknown): void {
+  const box = singleBoxQuestion(toolInput);
+  if (box === null || typeof session !== "string" || session === "") return;
+  if (!box.question.split("\n\n").some(isOpenPointsLine)) return;
+  forPayloadChat(projectDir, session, () => unitAsked(projectDir, session, box) === null ? null : takeUnitLine(projectDir, session));
+}
+
+// The kept copy of the line of a Unit's question, off the chat's list from now on.
+function takeUnitLine(projectDir: string, session: string): string | null {
+  return pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: isOpenPointsLine }).take()[0] ?? null;
+}
+
+/**
+ * The kept line of this chat's open Unit question, for the stop that ends the
+ * turn on a run of refusals of its box, and off the list from now on. An approval
+ * typed next answers that question, and nothing would say the line after it. The
+ * chat's other kept lines wait as they did. Null when there is none.
+ */
+export function unitLineForStop(projectDir: string, session: unknown): string | null {
+  if (typeof session !== "string" || session === "") return null;
+  return forPayloadChat(projectDir, session, () => {
+    const line = takeUnitLine(projectDir, session);
+    // Claude Code's hook reference says a stop's words stay in the conversation; no chat has shown it (2.1.358), so the
+    // agent gets the line once more with the person's next message.
+    if (line !== null && stillToSay(projectDir, session)(line)) changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
+    return line !== null && stillToSay(projectDir, session)(line) ? line : null;
+  });
+}
+
+// A line kept for the reply that may still be said: a Unit's own line is about
+// the Approve still to come, so not once its question is answered or gone.
+const stillToSay = (projectDir: string, session: string) => (line: string): boolean =>
+  !isOpenPointsLine(line) || unitQuestion(projectDir, session) !== null;
+
 // The box and what goes under it, when it is one single-choice question while a
 // stage awaits approval, and none of the engine's own questions whose text a
 // reader matches (engineQuestionBox):
@@ -1248,8 +1353,14 @@ function gateNoticeLines(
     const own = line !== null && !box.question.includes(line) ? [line] : [];
     const none = { lines: [], said: () => {}, take: () => [] };
     const inBox = gateNoticesInBox(projectDir);
-    const kept = inBox ? pendingPersonLines(projectDir, session, { ordinaryOnly: true }) : none;
-    const reply = inBox ? pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only" }) : none;
+    // What the box as answered showed was said, whatever stands in the list since.
+    const over = buildOfferOver(projectDir);
+    const kept = inBox
+      ? pendingPersonLines(projectDir, session, { ordinaryOnly: true, over: (line) => !box.question.includes(line) && over(line) })
+      : none;
+    const reply = inBox
+      ? pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: stillToSay(projectDir, session) })
+      : none;
     return own.length === 0 && kept.lines.length === 0 && reply.lines.length === 0
       ? null
       : { box, produced: own, lines: kept.lines, said: kept.said, reply: reply.lines, take: () => void reply.take() };
@@ -1278,7 +1389,9 @@ function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLin
 }
 
 // The box with the lines under the agent's question when they fit; null
-// otherwise, so it goes out as written and the lines wait. Writes nothing.
+// otherwise, so it goes out as written and the lines wait. Those it holds are
+// marked as shown (changeShownPersonLines) and go on waiting for its answer: it is
+// marked now because none of AI-DLC's hooks runs on Esc, and the person's own words come after it.
 export function gateNoticeBoxInput(
   projectDir: string,
   toolInput: unknown,
@@ -1289,14 +1402,33 @@ export function gateNoticeBoxInput(
     const found = gateNoticeLines(projectDir, toolInput, session, produced);
     const question = found === null ? null : boxQuestionWithLines(found);
     if (found === null || question === null) return null;
+    const held = [...found.lines, ...found.reply].filter((line) => question.includes(line));
+    changeShownInChat(projectDir, session, (shown) => [...shown, ...held]);
     return { ...(toolInput as Record<string, unknown>), questions: [{ ...found.box.entry, question }] };
   } catch {
     return null;
   }
 }
 
+// A Unit's box that comes back answered while its line still waits did not hold it (another hook replaced the box), so
+// it is no line shown. One shown before the box opened, too long for it, waits no more and stays so.
+function unitLineUnseen(projectDir: string, box: BoxQuestion | null, session: unknown): void {
+  if (box === null || typeof session !== "string" || session === "") return;
+  forPayloadChat(projectDir, session, () =>
+    unitAsked(projectDir, session, box) !== null &&
+      pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: isOpenPointsLine }).lines.length > 0
+      ? changeShownPersonLines(projectDir, session, (shown) => shown.filter((line) => !isOpenPointsLine(line))) : null);
+}
+
+function changeShownInChat(projectDir: string, session: unknown, change: (shown: string[]) => string[]): void {
+  if (typeof session !== "string") return;
+  forPayloadChat(projectDir, session, () => changeShownPersonLines(projectDir, session, change));
+}
+
 // The answer to a box gateNoticeBoxInput filled (its question ends with the
-// kept lines): they are said, so they come off the chat's list.
+// kept lines): they are said, so they come off the chat's list. One that still
+// waits and that the box does not hold was seen by nobody (another hook replaced
+// the box), so it is no line shown.
 export function gateNoticeBoxShown(projectDir: string, payload: string): void {
   try {
     const parsed = JSON.parse(payload) as Record<string, unknown> | null;
@@ -1306,8 +1438,12 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
     if (shown?.question.split("\n\n").slice(1).includes(NO_GIT_LINE)) writeNoGitLineSaid(projectDir);
     // Off the interactive CLI no gate line was kept for a box: nothing to take.
     if (!gateNoticesInBox(projectDir)) return;
+    unitLineShown(projectDir, parsed.tool_input, parsed.session_id);
+    unitLineUnseen(projectDir, shown, parsed.session_id);
     const found = gateNoticeLines(projectDir, parsed.tool_input, parsed.session_id);
     if (found === null) return;
+    const unseen = [...found.lines, ...found.reply].filter((line) => !found.box.question.includes(line));
+    if (unseen.length > 0) changeShownInChat(projectDir, parsed.session_id, (shown) => shown.filter((line) => !unseen.includes(line)));
     const ends = (lines: readonly string[]): boolean => {
       const tail = ["", ...lines].join("\n\n");
       return lines.length > 0 && found.box.question.endsWith(tail) && found.box.question.length > tail.length;
@@ -1383,11 +1519,12 @@ export function composedPlanBoxInput(
 
 // The hook's line for the chat's marked lines, where the host draws a hook's
 // line to the person: taken off the chat's waiting lines first, so they are
-// shown once and no step hands them out. The shell hook shows the ordinary ones
+// shown once and no step hands them out; the agent hears of them with the
+// person's next message (changeShownPersonLines). The shell hook shows the ordinary ones
 // (a move forward's; on Codex what a cut step goes without, linesAHookShows) under
 // the call that made them; one kept for the reply (a
 // landing settled by hand, a plan closed) waits for the call that ends the turn
-// in a question (showReplyLinesWithThisCall), the gate's box, or the Stop hook on
+// in a question (showReplyLinesWithThisCall), the gate's or a Unit's box, or the Stop hook on
 // a stop that ends the turn (`reply`), as the person may be away until then.
 // Finished work still owes its lines, so only a chat that has not joined this
 // work stands aside. Null when there are none or they could not be taken; they
@@ -1406,7 +1543,9 @@ export function markedLinesMessage(
       if (!conversationHasNotJoined(workflow)) {
         taken = pendingPersonLines(projectDir, session, {
           [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only", ...shown,
-        }).take();
+        }).take({ shown: reply ? stillToSay(projectDir, session) : () => true });
+        // One that may no longer be said is off the list all the same.
+        if (reply) taken = taken.filter(stillToSay(projectDir, session));
       }
     } finally {
       workflow.restore();
@@ -1458,7 +1597,7 @@ function onlyTheirAnswerDiffers(onDisk: string, template: string): boolean {
 type TargetState =
   | { unit: string | null; kind: "approved" }
   | { unit: string | null; kind: "skip" }
-  | { unit: string | null; kind: "ask"; repaired: boolean }
+  | { unit: string | null; kind: "ask"; repaired: boolean; approvedBefore: boolean }
   | { unit: string | null; kind: "plan" | "revise" | "repair"; note?: string; feedback?: string };
 
 function intentIdFor(projectDir: string): string {
@@ -1626,7 +1765,11 @@ function targetState(
   // Plan approval is off: build the plan as written, unless the person asked to
   // review it first. That request is for this plan only; later Units still build.
   if (planApprovalOff && !reviewRequested) return { unit, kind: "skip" };
-  return { unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true };
+  return {
+    unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true,
+    // An approval stands, and only the files it is held against cannot be read now.
+    approvedBefore: approval.executionFailure !== undefined,
+  };
 }
 
 /**
@@ -1763,8 +1906,11 @@ function routedPlanApproval(projectDir: string, directive: Directive): Directive
     workspaceSourceState(projectDir) === null &&
     !units.every((unit) => codeGenerationBuildsWithoutSource(projectDir, { unit }, asking.length === 0))
   ) {
-    const refusal: Directive = { kind: "error", message: new PlanApprovalUnbindableError("presented").message };
-    planApprovalOverrideOffers.add(refusal);
+    const when = asking.length > 0 && asking.every((state) => state.approvedBefore) ? "approved" : "ask";
+    const ahead = (): string | null => restartAheadLine(projectDir, directive.kind === "invoke-swarm");
+    const stopped = new PlanApprovalUnbindableError(projectDir, { when, units, ahead });
+    const refusal: Directive = { kind: "error", message: stopped.message, ...(stopped.onYes === undefined ? {} : { offer_note: stopped.onYes }) };
+    if (stopped.offersBuildAnyway) planApprovalOverrideOffers.add(refusal);
     return refusal;
   }
   if (asking.length === 0 && setting !== null) {

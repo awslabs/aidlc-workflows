@@ -7,6 +7,8 @@
 // because they fire per-question / per-review, not per state transition.
 
 import { requestedUnitSourceStands, reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import { largestFoldersRead } from "./aidlc-source-offer.ts";
+import { leaveOutCommand, longReadLine } from "./aidlc-source-words.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { waveSettlesUnit } from "./aidlc-construction-checkpoints.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
@@ -316,6 +318,8 @@ import {
 } from "./aidlc-lib.js";
 import type {
   StageEntry,
+  FreshReviewReceipts,
+  ReviewAttemptAccounting,
   GuardAttemptState,
   GuardRefusal,
   TeamUnitGateResolution,
@@ -335,6 +339,9 @@ import {
 } from "./aidlc-review-brief.js";
 import {
   approvedPlanChangeReviewLine,
+  approvedUnitBuild,
+  approvedUnitBuildHasNotStarted,
+  REVIEW_BEFORE_BUILD_FIELD,
   codeGenerationPlanApprovalQuestionEvidence,
   type CodeGenerationTarget,
   notePlanApprovalOverrideOffered,
@@ -3882,9 +3889,10 @@ function handleLink(args: string[]): void {
 // PER UNIT, so pass --unit; the approve guard requires one review per unit.
 const VALID_VERDICTS = new Set(["READY", "NOT-READY"]);
 
-// A refusal of a review past the cap when the person spoke since it was last
-// requested and the conductor did not say they asked for it: their words decide
-// which way it goes on, so the flag comes first and the usual way on only if
+// A refusal of a review past the cap, or before its Unit's approved build has
+// started, when the person spoke since it was last requested and the conductor
+// did not say they asked for it: their words decide which way it goes on, so
+// the flag comes first and the usual way on only if
 // they did not ask. `retryWith` is everything that retry needs (the flag, and
 // the next pass when the request named another), so one refusal says it all.
 function unlessPersonAsked(lead: string, rest: string, retryWith: string | null): string {
@@ -4094,15 +4102,16 @@ function unitStartRouted(pd: string, stage: string, unit: string): boolean {
 export function engineRouteCheckFailure(
   result: { error?: Error; signal?: NodeJS.Signals | null; stderr?: string | null },
   timeoutMs: number,
+  // The project it read.
+  pd: string,
 ): string {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
     const limit = timeoutMs % 60_000 === 0
       ? `${timeoutMs / 60_000} minute${timeoutMs === 60_000 ? "" : "s"}`
       : `${timeoutMs / 1_000} seconds`;
     return `: its route check (\`orchestrate next\`) was stopped after ${limit}, before it finished, ` +
-      "because routing takes longer than that in this workspace. Running the same command again stops the same way; " +
-      "leave large dependency or generated folders outside the source boundary with the `exclude` list in " +
-      ".aidlc-source-paths.json, then try again.";
+      "because routing takes longer than that in this workspace. " +
+      longReadLine({ folders: largestFoldersRead(pd), command: leaveOutCommand("<folder>") });
   }
   if (result.signal) return ` (\`orchestrate next\` was stopped by ${result.signal}).`;
   return ` (${(result.stderr ?? "").trim() || "no diagnostic"}).`;
@@ -4139,7 +4148,7 @@ export function readEngineUnitDirective(
     if (result.status !== 0) {
       refuse(
         `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine could not resolve ` +
-          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
+          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS, pd)}`,
       );
     }
     try {
@@ -4541,6 +4550,59 @@ function completionChecksHold(pd: string, stage: string, unit: string | undefine
   } catch {
     return null;
   }
+}
+
+// What moved since the last finished review of one Unit (or, with `unit` null,
+// of the stage), whether the attempt's one recovery pass is spent, and whether it
+// is free: something changed, no request waits for its verdict, and it is not
+// spent. A Unit or a stage whose reviewed work changed, whether the Guard Policy
+// made its review stale or kept it, gets the same one recovery pass.
+function reviewedWorkMoved(
+  receipts: FreshReviewReceipts | null,
+  attempt: ReviewAttemptAccounting,
+  state: string,
+  unit: string | null,
+  // A stage's review the person asks for stays theirs, so its row keeps their words.
+  personAsked = false,
+): { source: boolean; artifact: boolean; changed: boolean; recoverySpent: boolean; recoveryFree: boolean } {
+  if (receipts === null) {
+    return { source: false, artifact: false, changed: false, recoverySpent: attempt.recoverySpent, recoveryFree: false };
+  }
+  const source = receipts.newestSourceUnit === unit && receipts.sourceStale;
+  const artifact = unit !== null
+    ? receipts.unitStale.has(unit) || receipts.acceptedChanges.some((change) => change.unit === unit)
+    : receipts.stageStale || (!personAsked && receipts.acceptedChanges.some((change) => change.unit === null));
+  // With Construction checkpoints on, a review of a Unit whose reviewed code
+  // changed outside any review re-checks that change: it is the recovery pass.
+  const unitSource = unit !== null && getField(state, "Construction Checkpoints") === "enabled" &&
+    receipts.unitSourceMoved.has(unit);
+  const sourceRecoverySpent = source &&
+    (receipts.sourceRecoverySpent || receipts.sourceStaleProgress?.recoverySpent === true);
+  const changed = process.env.AIDLC_SKIP_SOURCE_FRESHNESS !== "1" && (source || artifact || unitSource);
+  // The person's approval of the Unit or a new attempt they start for it
+  // since its re-check opens a fresh one (unitRecheckReopened says where).
+  const recoverySpent = !(unit !== null && receipts.unitRecheckReopened.has(unit)) &&
+    (attempt.recoverySpent || sourceRecoverySpent);
+  return {
+    source, artifact, changed, recoverySpent,
+    recoveryFree: changed && attempt.pendingIterations.size === 0 && !recoverySpent,
+  };
+}
+
+// Whether the next review request of this Unit is its attempt's one recovery
+// pass, as handleReview grants it: `next` names a review only where it is.
+export function unitRecoveryReviewFree(
+  pd: string,
+  stage: StageEntry,
+  unit: string,
+  receipts: FreshReviewReceipts,
+  state: string,
+): boolean {
+  const attempt = reviewAttemptAccounting(
+    pd, reviewAttemptWindow(pd, state, stage), state, stage, stage.reviewer as string, unit, undefined,
+    { eventFilter: (row) => reviewAttemptEventMatchesCurrentClaim(pd, state, unit, row) },
+  );
+  return reviewedWorkMoved(receipts, attempt, state, unit).recoveryFree;
 }
 
 function handleReview(args: string[]): void {
@@ -5042,47 +5104,12 @@ function handleReview(args: string[]): void {
         if (flags.unit !== undefined && !autonomousCandidate) {
           refuseWithoutUnitStart(pd, flags.stage, flags.unit, flags.single === "true", "request a review", refuseReview);
         }
-        const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
         const expected = attempt.requestCount + 1;
-        const sameSourceRecoveryScope =
-          receipts?.newestSourceUnit === (flags.unit ?? null);
-        const sourceScopeStale =
-          sameSourceRecoveryScope && receipts?.sourceStale === true;
-        // A Unit or a stage whose reviewed work changed, whether the Guard Policy
-        // made its review stale or kept it, gets the same one recovery pass. A
-        // stage's review the person asks for stays theirs, so its row keeps their words.
-        const artifactScopeStale =
-          receipts !== null &&
-          (flags.unit
-            ? receipts.unitStale.has(flags.unit) ||
-              receipts.acceptedChanges.some((change) => change.unit === flags.unit)
-            : receipts.stageStale ||
-              (flags["person-asked"] !== "true" && receipts.acceptedChanges.some((change) => change.unit === null)));
-        // With Construction checkpoints on, a review of a Unit whose reviewed
-        // code changed outside any review re-checks that change: it is the
-        // recovery pass.
-        const checkpointUnit = receipts !== null && flags.unit !== undefined &&
-          getField(state, "Construction Checkpoints") === "enabled";
-        const unitSourceScopeStale = checkpointUnit && !artifactScopeStale &&
-          receipts.unitSourceMoved.has(flags.unit as string);
-        const scopeStale =
-          process.env.AIDLC_SKIP_SOURCE_FRESHNESS !== "1" &&
-          fields.Workflow === undefined &&
-          receipts !== null &&
-          (sourceScopeStale || artifactScopeStale || unitSourceScopeStale);
-        const sourceRecoverySpent =
-          sourceScopeStale &&
-          (receipts?.sourceRecoverySpent === true ||
-            receipts?.sourceStaleProgress?.recoverySpent === true);
-        // The person's approval of the Unit or a new attempt they start for it
-        // since its re-check opens a fresh one (unitRecheckReopened says where).
-        const recoverySpent =
-          !(receipts !== null && flags.unit !== undefined && receipts.unitRecheckReopened.has(flags.unit)) &&
-          (attempt.recoverySpent || sourceRecoverySpent);
-        // A review the person asked for is never refused for want of passes:
-        // the conductor says they asked (--person-asked) and names the message
-        // they asked in (--message, proved), sent since the review was last
-        // requested. The lift goes on the row.
+        // A review the person asked for is never refused for want of passes, or
+        // because its Unit's approved build has not started: the conductor says
+        // they asked (--person-asked) and names the message they asked in
+        // (--message, proved), sent since the review was last requested. The lift
+        // goes on the row.
         let spoke: boolean | null = null;
         const personSpoke = (): boolean =>
           (spoke ??= personSpokeSinceReviewRequest(pd, flags.stage as string, flags.reviewer as string, flags.unit, intent, space));
@@ -5115,6 +5142,36 @@ function handleReview(args: string[]): void {
             ? null
             : `--person-asked --message <id>${iteration === expected ? "" : ` --iteration ${expected}`}` +
               `${inPlaceOf === undefined ? "" : ` in place of ${inPlaceOf}`}${messageFill(pd)}`;
+        const buildsHere = !retryPending && node.slug === "code-generation" && flags.unit !== undefined;
+        if (buildsHere && approvedUnitBuildHasNotStarted(pd, flags.unit as string, state) && boundStands()) {
+          const retry = personAskedRetry();
+          const refusal = unlessPersonAsked(
+            `Start the approved build for Unit "${flags.unit}" before requesting its review. `,
+            `Run \`${aidlcToolInvocation("orchestrate")} next\`, dispatch the developer for this Unit even when that ` +
+              "step is the stage gate, then request the review again.",
+            retry,
+          );
+          // Sending the Unit back uses the message it came in, so when that one
+          // message asked for the review too, no unused one is left for `retry`.
+          // The agent has no other place to learn the id: the step names what
+          // they sent since the review was last requested.
+          refuseReview(retry !== null || !saysPersonAsked || flags.message !== undefined ? refusal : requestMessageStep(
+            pd, refusal, "any", `the same command${iteration === expected ? "" : ` at --iteration ${expected}`}`, "",
+            (turn) => messageSinceReviewRequest(
+              pd, node.slug, flags.reviewer as string, flags.unit,
+              { id: auditBlockField(turn.block, "Message Id") ?? "", at: turn.timestamp }, intent, space,
+            ),
+          ));
+        }
+        // Read as `next` reads it, whatever step is on record, so a review the wait above let through says it too.
+        const build = buildsHere && fields.Workflow === undefined
+          ? approvedUnitBuild(pd, flags.unit as string, state, "any") : null;
+        const beforeItsBuild = build?.started === false;
+        if (beforeItsBuild && build.ownReceipt) fields[REVIEW_BEFORE_BUILD_FIELD] = "true";
+        const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
+        const moved = reviewedWorkMoved(receipts, attempt, state, flags.unit ?? null, flags["person-asked"] === "true");
+        const { source: sourceScopeStale, artifact: artifactScopeStale, recoverySpent } = moved;
+        const scopeStale = fields.Workflow === undefined && moved.changed;
         const refuseAttemptGuard = (
           code: string,
           invariant: string,
@@ -5426,11 +5483,7 @@ function handleReview(args: string[]): void {
           emitAudit(pd, "REVIEW_REQUESTED", fields, intent, space);
           return;
         }
-        const recoveryEligible =
-          budget !== null &&
-          scopeStale &&
-          attempt.pendingIterations.size === 0 &&
-          !recoverySpent;
+        const recoveryEligible = budget !== null && scopeStale && moved.recoveryFree;
         if (recoverySpent && changeAccepted() && boundStands()) refuseChangeAccepted(personAskedRetry());
         // A pending request comes before the budget and the recovery slot: the
         // stage is waiting on its verdict, not out of passes. Saying "include the
@@ -5533,7 +5586,8 @@ function handleReview(args: string[]): void {
               `iteration is ${expected}. Retry with --iteration ${expected}.`,
           );
         }
-        if (recoveryEligible) {
+        // A review the person puts before the build leaves the one recovery pass to the review of that build.
+        if (recoveryEligible && !beforeItsBuild) {
           fields.Recovery = "stale-receipt";
           fields["Recovery Cause"] =
             artifactScopeStale && sourceScopeStale
@@ -5561,7 +5615,17 @@ function handleReview(args: string[]): void {
         fields["Request Id"] = requestId;
         if (lifted || planLifted) {
           fields["Person Asked"] = "true";
-          const reply = personsGateReply(pd, invokingChat(pd), flags.stage as string);
+          // The window holds what no decision has used yet. The message the agent
+          // named stands behind the lift even when a send-back used it: outside
+          // the window it is named by itself.
+          const window = personsGateReply(pd, invokingChat(pd), flags.stage as string);
+          const named = window.replies.some((entry) => entry.id === flags.message)
+            ? null : readMessage(pd, flags.message as string);
+          const reply = named === null ? window : {
+            words: named.words === null || named.cut === true ? null : personsWordsText(named.words),
+            messageId: named.id,
+            replies: [],
+          };
           if (reply.words) fields["Person Reply"] = reply.words;
           if (reply.messageId) fields["Message Id"] = reply.messageId;
           Object.assign(fields, windowMessageIds(reply));
