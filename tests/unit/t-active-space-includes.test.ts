@@ -807,3 +807,32 @@ describe("t-active-space-includes: the first chat in a clone is told where the m
     expect(context.split(AGENT_RULES).length - 1).toBe(1);
   });
 });
+
+describe("t-active-space-includes: doctor's fix for a copy that cannot be written", () => {
+  // A child process: the entry word follows the harness the engine runs on.
+  const fixLine = (root: string, harnessDir: string): string => {
+    const utility = join(REPO_ROOT, "core", "tools", "aidlc-utility.ts");
+    const script = `const { collectDoctorReport } = await import(${JSON.stringify(utility)});
+const report = await collectDoctorReport(${JSON.stringify(root)});
+console.log(JSON.stringify(report.checks.filter((row) => row.label.startsWith("active space method copy is behind"))));`;
+    const child = spawnSync(process.execPath, ["-e", script], {
+      encoding: "utf-8",
+      env: { ...process.env, AIDLC_HARNESS_DIR: harnessDir, AIDLC_HARNESS_NAME: harnessDir.slice(1) },
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(child.status, child.stderr).toBe(0);
+    const rows = JSON.parse(child.stdout.trim().split("\n").pop() ?? "[]") as { fix: string }[];
+    expect(rows.length).toBe(1);
+    return rows[0].fix;
+  };
+
+  test("names the entry word of the harness: $aidlc on Codex, /aidlc elsewhere", () => {
+    const root = freshRoot();
+    seedSpaces(root);
+    mkdirSync(join(root, "aidlc", ".aidlc-engine"), { recursive: true });
+    // A file where the copy's folder belongs, so the refresh cannot write it.
+    writeFileSync(join(root, ...COPY.split("/")), "not a folder\n");
+    expect(fixLine(root, ".codex")).toContain("then run $aidlc or");
+    expect(fixLine(root, ".claude")).toContain("then run /aidlc or");
+  });
+});
