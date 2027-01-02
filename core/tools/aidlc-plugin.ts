@@ -1086,30 +1086,83 @@ function heldStatus(
 export function collectPluginStatus(
   projectDir: string,
   harnessDir = runtimeHarnessDir(projectDir),
-): { inventory: PluginInventory; statuses: PluginStatus[] } {
+): { inventory: PluginInventory; statuses: PluginStatus[]; off: Map<string, string> } {
   const inventory = discoverPluginInventory(harnessDir, projectDir);
   const evidence = projectEvidence(projectDir, harnessDir);
   const selection = selectedPlugins(projectDir, harnessDir);
   return {
     inventory,
     statuses: comparePluginState(inventory, evidence, selection),
+    off: pluginOffLines(inventory, evidence, selection),
   };
 }
 
-function humanAction(status: PluginStatus): string {
+// What the list says of each plugin that is off: which switch turned it off
+// and how to turn it on. Kept beside the statuses, not in them, because
+// `plugin list --json` prints those as they are.
+export function pluginOffLines(
+  inventory: PluginInventory,
+  evidence: ProjectEvidence,
+  selection: ReadonlySet<string> | null,
+): Map<string, string> {
+  const lines = new Map<string, string>();
+  for (const plugin of inventory.installed) {
+    const leftOut = selection !== null && !selection.has(plugin.key);
+    if (plugin.enabled && !leftOut) continue;
+    const why: string[] = [];
+    const steps: string[] = [];
+    if (!plugin.enabled) {
+      why.push(`disabled in ${hostName(inventory.harness)}`);
+      steps.push(hostEnableStep(inventory, plugin));
+    }
+    let turns = "it";
+    if (leftOut) {
+      why.push("your plugin selection leaves it out");
+      if (evidence.stamps.has(plugin.key) || evidence.legacy.has(plugin.key)) {
+        steps.push(`${entrySkillInvocation()} plugin select ${[...selection, plugin.key].sort().join(",")}`);
+      } else {
+        // plugin select refuses a name this project has never composed, and
+        // sync composes only what the selection has on.
+        turns = "every plugin";
+        steps.push(`${aidlcInvocation()} config project --plugins all`);
+      }
+    }
+    lines.set(plugin.key, `off: ${why.join(", and ")}. To turn ${turns} on: ${steps.join(", then ")}`);
+  }
+  return lines;
+}
+
+function hostName(harness: PluginInventory["harness"]): string {
+  return harness === "codex" ? "Codex" : "Claude Code";
+}
+
+// Only Claude Code and Codex list their plugins, so only they show one disabled.
+function hostEnableStep(inventory: PluginInventory, plugin: InstalledPlugin): string {
+  const id = plugin.hostId ?? plugin.hostName;
+  return inventory.harness === "codex"
+    ? `set enabled = true for ${id} in ${inventory.source ?? "Codex's config.toml"}`
+    : `/plugin enable ${id}`;
+}
+
+function humanAction(status: PluginStatus, off: ReadonlyMap<string, string>): string {
+  if (status.state === "installed-disabled") return off.get(status.key ?? "") ?? "off";
   if (status.state === "inventory-unavailable" || status.state === "paused") return status.message;
   if (status.action === "current") return "current";
   if (status.action === "sync") return `run: ${aidlcInvocation()} engine plugin sync`;
   return `needs attention: ${status.message}`;
 }
 
-export function renderPluginStatuses(statuses: PluginStatus[], verbose = false): string {
+export function renderPluginStatuses(
+  statuses: PluginStatus[],
+  off: ReadonlyMap<string, string> = new Map(),
+  verbose = false,
+): string {
   const headings = ["PLUGIN", "INSTALLED", "COMPOSED", "STATUS"];
   const values = statuses.map((status) => [
     status.key ?? "-",
     status.installedVersion ?? "-",
     status.composedVersion ?? "-",
-    `${humanAction(status)}${verbose ? ` [${status.state}]` : ""}`,
+    `${humanAction(status, off)}${verbose ? ` [${status.state}]` : ""}`,
   ]);
   const widths = headings.map((heading, index) =>
     Math.max(heading.length, ...values.map((row) => row[index].length))
@@ -3712,7 +3765,7 @@ async function syncPluginsLocked(
     },
     (key) => evidence.stamps.get(key)?.version ?? null,
     {
-      hostName: harness === "codex" ? "Codex" : "Claude Code",
+      hostName: hostName(harness),
       harnessName,
       engineVersion: evidence.engineVersion,
     },
@@ -3968,11 +4021,11 @@ export async function main(argv: string[]): Promise<void> {
   const projectDir = resolveProjectDir(flags["project-dir"]);
   try {
     if (command === "list") {
-      const result = collectPluginStatus(projectDir);
+      const { inventory, statuses, off } = collectPluginStatus(projectDir);
       if (flags.json === "true") {
-        process.stdout.write(jsonEnvelope(0, `${result.statuses.length} plugin state(s)`, result));
+        process.stdout.write(jsonEnvelope(0, `${statuses.length} plugin state(s)`, { inventory, statuses }));
       } else if (flags.quiet !== "true") {
-        process.stdout.write(renderPluginStatuses(result.statuses, flags.verbose === "true"));
+        process.stdout.write(renderPluginStatuses(statuses, off, flags.verbose === "true"));
       }
       return;
     }
