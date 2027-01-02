@@ -36,8 +36,7 @@ export function repairQuestionsFileAction(questionsFile: string | null): string 
   return `Repair ${questionsFile ? `\`${questionsFile}\`` : "the stage's questions file"} first, as the refusal's ` +
     'validation error says: a later round of questions goes in "## Q<n>" sections after the summary, numbered on ' +
     "from the last question, never in a section of its own or a second summary. Then rewrite the consolidated " +
-    'summary to cover every answer, blank its "[Answer]:" line, and run the refused command again: ' +
-    "its refusal then asks for the person's fresh confirmation.";
+    'summary to cover every answer, blank its "[Answer]:" line, and run the refused command again.';
 }
 
 export function reconfirmSummaryAction(commands: { decision: string; answer: string }, askFirst: string | null): string {

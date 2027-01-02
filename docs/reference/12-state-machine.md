@@ -1782,7 +1782,7 @@ same refusal comes back, `reconfirm-summary` puts this to the person as "Answer 
 questions file that was read but breaks the summary format (`SUMMARY_FILE_INVALID`, such as a later round
 written as a `##` section of its own after the summary) offers `repair-questions-file` before
 `reconfirm-summary`: move the round into `## Q<n>` sections, rewrite and blank the summary, then run the
-refused command again, whose refusal asks for the person's fresh confirmation (a file that cannot be read
+refused command again (a file that cannot be read
 at all stays `SUMMARY_FILE_UNREADABLE`); the
 source changed after its
 review (`SOURCE_REVIEW_STALE`, the source still readable) offers the one
