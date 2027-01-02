@@ -1,4 +1,4 @@
-// covers: function:extractMarkdownSection, function:appendUnderHeading, function:replaceSection
+// covers: function:extractMarkdownSection, function:appendUnderHeading, function:replaceSection, function:removeField
 //   (dist/claude/.claude/tools/aidlc-lib.ts)
 //
 // These helpers are load-bearing for the practices-discovery cross-row
@@ -9,7 +9,9 @@ import { describe, expect, test } from "bun:test";
 import {
   appendUnderHeading,
   extractMarkdownSection,
+  removeField,
   replaceSection,
+  setOrInsertField,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 describe("extractMarkdownSection", () => {
@@ -132,5 +134,23 @@ describe("a heading on a Windows (CRLF) line", () => {
     expect(extractMarkdownSection("## Testing", "## Testing")).toBe("");
     expect(replaceSection("## Testing", "## Testing", "\nTDD.\n")).toBe("## Testing\nTDD.\n");
     expect(appendUnderHeading("## Mandated\r", "## Mandated", "\n- a")).toBe("## Mandated\r\n- a");
+  });
+});
+
+describe("removeField", () => {
+  test("undoes setOrInsertField, blank line included", () => {
+    const c = "## Runtime State\n- **Revision Count**: 0\n\n## Phase Progress\n";
+    const added = setOrInsertField(setOrInsertField(c, "## Runtime State", "A", "1"), "## Runtime State", "B", "2");
+    expect(removeField(removeField(added, "A"), "B")).toBe(c);
+    expect(removeField(removeField(added, "B"), "A")).toBe(c);
+    const crlf = c.replaceAll("\n", "\r\n");
+    expect(removeField(setOrInsertField(crlf, "## Runtime State", "A", "1"), "A")).toBe(crlf);
+  });
+
+  test("keeps a blank line that separates other lines", () => {
+    expect(removeField("- **A**: 1\n- **B**: 2\n\n## Next\n", "B")).toBe("- **A**: 1\n\n## Next\n");
+    expect(removeField("## Now\n\n- **A**: 1\n- **B**: 2\n", "A")).toBe("## Now\n\n- **B**: 2\n");
+    expect(removeField("- **A**: 1\r\n- **B**: 2\r\n\r\n## Next\r\n", "B")).toBe("- **A**: 1\r\n\r\n## Next\r\n");
+    expect(removeField("x\r\n\r\n- **B**: 2\r\n\r\n## Next\r\n", "B")).toBe("x\r\n\r\n## Next\r\n");
   });
 });

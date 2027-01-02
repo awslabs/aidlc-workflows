@@ -229,6 +229,17 @@ describe("t260 receipts are the transition, artifacts the evidence", () => {
     expect(activeUnitCheckpoint(proj, SLUG)).toBeNull();
   });
 
+  test("a completed unit leaves no blank lines behind in the state file", () => {
+    constructionProject();
+    const state = () => readFileSync(seededStateFile(proj), "utf-8").replace(/^(- \*\*Last Updated\*\*:).*$/m, "$1");
+    const before = state();
+    expect(unitVerb(proj, "start", "unit-a").rc).toBe(0);
+    expect(state()).toContain("- **Active Unit**: unit-a");
+    writeUnitArtifacts(proj, "unit-a");
+    expect(unitVerb(proj, "complete", "unit-a").rc).toBe(0);
+    expect(state()).toBe(before);
+  });
+
   test("artifact-shaped directories neither complete nor settle a unit", () => {
     constructionProject();
     const dir = join(seededRecordDir(proj), "construction", "unit-a", SLUG);
