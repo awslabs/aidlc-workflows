@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { homedir, platform, tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -339,6 +339,24 @@ export function windowsUninstallFencePath(): string {
     .digest("hex")
     .slice(0, 16);
   return join(machineTransactionRoot(), `.aidlc-uninstall-${key}.json`);
+}
+
+/** The record of an uninstall that is still to finish, in the temp folder. */
+export const WINDOWS_UNINSTALL_JOURNAL_NAME = /^aidlc-uninstall-[0-9a-f-]+\.json$/;
+
+/**
+ * Whether an uninstall may be left to finish, for the check before every
+ * Windows command and hook. With no record in the temp folder there is nothing
+ * to resume, and a fence alone stops no command. Where this cannot tell, the
+ * recovery in aidlc-windows-uninstall.ts decides and names what is wrong.
+ */
+export function windowsUninstallMayBeUnfinished(): boolean {
+  try {
+    machineTransactionRoot();
+    return readdirSync(tmpdir()).some((name) => WINDOWS_UNINSTALL_JOURNAL_NAME.test(name));
+  } catch {
+    return true;
+  }
 }
 
 export function rollbackVersionPath(): string {

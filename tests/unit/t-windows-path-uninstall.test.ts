@@ -1,4 +1,4 @@
-// covers: file:core/tools/aidlc-windows-uninstall.ts file:core/tools/aidlc-doctor.ts function:windowsUninstallRetryFix
+// covers: file:core/tools/aidlc-windows-uninstall.ts file:core/tools/aidlc-doctor.ts function:windowsUninstallRetryFix function:windowsUninstallMayBeUnfinished
 
 import { describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -21,6 +21,7 @@ import {
   activeExecutablePath,
   commandPath,
   windowsUninstallFencePath,
+  windowsUninstallMayBeUnfinished,
 } from "../../core/tools/aidlc-install-paths.ts";
 import {
   parseWindowsPathRegistration,
@@ -403,6 +404,28 @@ describe("Windows uninstall PATH receipts and recovery journals", () => {
       recoverWindowsUninstallContinuations(true, { retryFailed: true });
       for (const path of [pending.path, unreadable, fence]) expect(existsSync(path), path).toBe(false);
       expect(scanWindowsUninstallJournals()).toEqual({ pending: [], invalid: [], finished: [] });
+    });
+  });
+
+  test("the look before every command finds each record the recovery reads, and passes a fence with none", () => {
+    withInstall(() => {
+      expect(windowsUninstallMayBeUnfinished()).toBe(false);
+      const pending = schedule();
+      expect(windowsUninstallMayBeUnfinished()).toBe(true);
+      // One that cannot be read is the recovery's to judge.
+      writeFileSync(pending.path, "{cut off");
+      expect(windowsUninstallMayBeUnfinished()).toBe(true);
+      // With its record gone the fence and the script stop no command.
+      rmSync(pending.path);
+      expect(existsSync(windowsUninstallFencePath())).toBe(true);
+      expect(existsSync(pending.journal.cleanupPath)).toBe(true);
+      expect(windowsUninstallMayBeUnfinished()).toBe(false);
+      expect(recoverWindowsUninstallContinuations()).toEqual({
+        resumed: 0, running: 0, failed: [], replanned: 0, retriedFailures: [],
+      });
+      // A temp folder that cannot be listed is the recovery's to judge too.
+      rmSync(tmpdir(), { recursive: true });
+      expect(windowsUninstallMayBeUnfinished()).toBe(true);
     });
   });
 

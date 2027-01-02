@@ -160,13 +160,11 @@ function shellHook(dir: string, target: string, env: Record<string, string> = {}
   return { code: result.status ?? -1, ran: existsSync(ran), engineLoaded: existsSync(loaded) };
 }
 
-// Skipped: the hook never ran, and the engine never loaded. On Windows the
-// dispatcher itself loads the engine library at start (its uninstall recovery
-// check), so there only the hook is measured.
+// Skipped: the hook never ran, and the engine never loaded.
 function expectSkipped(call: { code: number; ran: boolean; engineLoaded: boolean }): void {
   expect(call.code).toBe(0);
   expect(call.ran).toBe(false);
-  if (process.platform !== "win32") expect(call.engineLoaded).toBe(false);
+  expect(call.engineLoaded).toBe(false);
 }
 
 /** The full hook runs once on aged files and finds nothing to do. */

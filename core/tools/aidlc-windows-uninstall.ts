@@ -17,6 +17,7 @@ import {
   installRoot,
   machineTransactionRoot,
   WINDOWS_EXE_COMMAND_ASIDE,
+  WINDOWS_UNINSTALL_JOURNAL_NAME,
   windowsUninstallFencePath,
 } from "./aidlc-install-paths.ts";
 import {
@@ -980,7 +981,7 @@ export function scanWindowsUninstallJournals(): {
   try {
     for (
       const entry of readdirSync(tmpdir())
-        .filter((name) => /^aidlc-uninstall-[0-9a-f-]+\.json$/.test(name))
+        .filter((name) => WINDOWS_UNINSTALL_JOURNAL_NAME.test(name))
         .sort()
     ) {
       const path = join(tmpdir(), entry);
