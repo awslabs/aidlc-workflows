@@ -965,9 +965,10 @@ dependencies; the aidlc-design-agent contributes UI component structure.
 
 6. **Present Completion & Request Approval** -- Display completion message
    with :building_construction: emoji, summary of design artifacts, key
-   architectural decisions highlighted, and review path. 3-option approval
-   gate: Approve / Request Changes / Approve, and add Units Generation next (if
-   it was skipped in execution plan). That pick runs
+   architectural decisions highlighted, and review path. Standard 2-option
+   approval gate: Approve / Request Changes. When the plan skips Units
+   Generation and that stage is pending, a third option is offered: Approve,
+   and add Units Generation next. That pick runs
    `aidlc engine orchestrate next --add units-generation` and its step, which
    names the report that records the approval; it never edits the state checkbox
    directly.
@@ -990,13 +991,13 @@ Additionally, a questions file is created as input:
 
 ### Approval Gate
 
-Special 3-option gate:
+Conditional gate format:
 
-- **Approve** -- Continue to next stage
-- **Request Changes** -- Provide revision feedback
-- **Approve, and add Units Generation next** -- Approve, and include the
-  currently skipped Units Generation stage (if it was skipped in the execution
-  plan) via `aidlc engine orchestrate next --add units-generation`
+- **If the plan skips Units Generation and that stage is pending:** 3-option gate --
+  **Approve** / **Request Changes** / **Approve, and add Units Generation
+  next**, which includes the skipped stage via
+  `aidlc engine orchestrate next --add units-generation`
+- **Otherwise:** Standard 2-option gate -- **Approve** / **Request Changes**
 
 ### Notes
 

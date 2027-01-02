@@ -188,10 +188,11 @@ Use stage-protocol.md completion template with completion emoji: :building_const
 - Summary of components identified (count, key boundaries, entity ownership)
 - Key boundary decisions highlighted (with a pointer to the ADR log in `decisions.md`)
 - Review path: `<record>/inception/domain-design/`
-- Structured approval question with options:
+- If `<record>/aidlc-state.md` lists `units-generation` as `SKIP` and its checkbox is `[ ]`, structured approval question with options:
   - Approve (continue to next stage)
   - Request Changes (provide revision feedback)
-  - Approve, and add Units Generation next (if it was skipped in execution plan)
+  - Approve, and add Units Generation next
+- Otherwise, standard 2-option approval (Approve / Request Changes)
 
 If they pick "Approve, and add Units Generation next", run
 `{{INVOKE}} engine orchestrate next --add units-generation` and follow its
