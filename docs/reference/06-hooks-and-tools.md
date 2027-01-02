@@ -402,7 +402,9 @@ include the installed `hooks/` tree, `tools/aidlc.ts` and `tools/aidlc-*.ts`
 engine/security modules and dispatchers, native adapters, and named hook registrations such as
 `hooks.json`, Claude's `settings.json`, Kiro's AIDLC agent files (`.kiro/agents/aidlc*.json`, and the
 `.md` agents whose frontmatter carries their tool grants in the Kiro IDE and Kiro CLI v3 layout), and Copilot's
-`.github/hooks/aidlc.json`. Removing their containing installation directories
+`.github/hooks/aidlc.json`. On a native install the `aidlc` executable is protected too,
+where its own copy of the hook runs (every `aidlc engine hook <name>` call).
+Removing their containing installation directories
 is refused too. The intent audit trail (`<record>/audit/`) is protected by the
 same check: only the framework's tools append to it, and a direct write from
 the model's tools is refused with the owning commands named (see the
@@ -716,7 +718,8 @@ A child the engine starts gets the environment as settled this way: every spawn 
 spawn included, which would otherwise hand a child the environment Bun started with.
 The person's own application names stay as the shell had them, and so do the two
 declarations only a host makes, the unattended flag and the dispatcher's internal tokens.
-The compiled engine loads hook modules from the runtime payload beside the
+The compiled engine runs its own copy of the core hooks for `engine hook` and loads
+adapters, and the hooks an adapter runs in its process, from the runtime payload beside the
 executable, and that tree is never a project: `engine hook` and sensor script
 routes take the project from `--project-dir`, then `AIDLC_PROJECT_DIR`,
 `CLAUDE_PROJECT_DIR`, or `KIRO_PROJECT_DIR`, then the directory the host

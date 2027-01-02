@@ -698,6 +698,13 @@ each target artifact for smoke gates, and writes one
 the complete native/final-layout gate set; a cross artifact is explicitly
 `UNVERIFIED` with `inspection-only` evidence.
 
+The executable carries the core hooks itself (`CORE_HOOKS` in
+`core/tools/aidlc-core-hooks.ts`), so a hook shares the engine modules already loaded. It
+still reads its data from the harness tree in `runtime/`, and keeps that tree
+closed to a tool call (`withBuiltInHookRoot`). The
+adapters, the statusline and `record-human-turn` are read from `runtime/`. A hook
+whose file is missing there is still reported as not available.
+
 `scripts/package-release.ts` first regenerates the local projections, runs the
 two-build package determinism guard, validates those records (and the complete
 seven-target matrix in release mode), archives each `dist/<harness>/` into the

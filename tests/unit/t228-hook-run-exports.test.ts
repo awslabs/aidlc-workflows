@@ -19,6 +19,8 @@ import {
   seededStateFile,
   seedStateFile,
 } from "../harness/fixtures.ts";
+import { CORE_HOOKS as COMPILED_CORE_HOOKS } from "../../core/tools/aidlc-core-hooks.ts";
+import { resolveHarnessRoot, withBuiltInHookRoot } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -450,6 +452,48 @@ describe("spawned hook contract smoke", () => {
       expect(auditAfter).toContain("**Session**: 01995000-0228-7000-8000-000000000002");
     } finally {
       cleanupTestProject(projectDir);
+    }
+  });
+});
+
+describe("t228 the core hooks the compiled engine carries", () => {
+  // A hook that is not on the table still runs, from the runtime folder, so only this test says it was forgotten.
+  const authored = readdirSync(join(REPO_ROOT, "core", "hooks")).filter((file) => /^aidlc-.*\.ts$/.test(file));
+
+  test("every core hook is on the table, but the statusline and the human-turn recorder", () => {
+    expect(Object.keys(COMPILED_CORE_HOOKS).sort()).toEqual(
+      authored.filter((file) => file !== "aidlc-statusline.ts" && file !== HUMAN_AUTHORITY_HOOK).sort(),
+    );
+  });
+
+  test("each entry loads its own hook", async () => {
+    for (const [file, load] of Object.entries(COMPILED_CORE_HOOKS)) {
+      const own = await import(pathToFileURL(join(REPO_ROOT, "core", "hooks", file)).href) as { run?: unknown };
+      expect(typeof own.run, file).toBe("function");
+      expect((await load()).run, file).toBe(own.run);
+    }
+  });
+
+  test("a built-in hook reads the packaged tree it stands for, not the project's, and only while it runs", async () => {
+    const packaged = join(REPO_ROOT, "dist-release", "claude", ".claude");
+    const own = resolveHarnessRoot({ harnessDir: ".claude" });
+    expect(own).not.toBe(packaged);
+    expect(await withBuiltInHookRoot(packaged, async () => resolveHarnessRoot({ harnessDir: ".claude" }))).toBe(packaged);
+    await expect(withBuiltInHookRoot(packaged, async () => { throw new Error("planted"); })).rejects.toThrow("planted");
+    expect(resolveHarnessRoot({ harnessDir: ".claude" })).toBe(own);
+  });
+
+  test("every packaged tree holds the same bytes of them, so the built-in copy stands for all", () => {
+    const release = join(REPO_ROOT, "dist-release");
+    // The tree the executable is compiled from (scripts/build-binaries.ts).
+    const compiled = join(release, "claude", ".claude", "hooks");
+    const trees = [...new Bun.Glob("*/.*/hooks/aidlc-validate-state.ts").scanSync({ cwd: release, dot: true })]
+      .map((file) => dirname(join(release, file)));
+    expect(trees.length).toBeGreaterThan(5);
+    for (const tree of trees) {
+      for (const file of Object.keys(COMPILED_CORE_HOOKS)) {
+        expect(readFileSync(join(tree, file), "utf-8") === readFileSync(join(compiled, file), "utf-8"), join(tree, file)).toBe(true);
+      }
     }
   });
 });

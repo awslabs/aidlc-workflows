@@ -44,6 +44,7 @@ import {
   packagedHarnessRoot,
   discoverableRuntimeHarness,
   keepRuntimeHarnessPin,
+  withBuiltInHookRoot,
   pinRuntimeHarness,
   resolveHarnessPath,
   resolveSkillsPath,
@@ -2965,6 +2966,18 @@ async function withProjectDir(
   }
 }
 
+type HookModule = { run?: unknown };
+
+// The hook at `path`, or the compiled engine's own copy of it, whose run() sees the tree `path` is in as its own.
+async function loadHook(path: string): Promise<HookModule> {
+  const file = basename(path);
+  const builtIn = isCompiledExecutable() ? (await import("./aidlc-core-hooks.ts")).CORE_HOOKS : {};
+  if (!Object.hasOwn(builtIn, file)) return await import(pathToFileURL(path).href) as HookModule;
+  const root = dirname(dirname(path));
+  const { run } = await withBuiltInHookRoot(root, builtIn[file]) as { run?: (input: string) => number | Promise<number> };
+  return { run: run && ((input: string) => withBuiltInHookRoot(root, async () => await run(input))) };
+}
+
 async function runHook(action: Extract<Action, { type: "hook" }>): Promise<number> {
   if (!existsSync(action.path)) {
     text(2, `aidlc engine hook ${action.name}: not available in this install\n`);
@@ -3001,13 +3014,13 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
     return childCode;
   }
   hookTrace("hook-import-begin");
-  const mod = await import(pathToFileURL(action.path).href);
+  const mod = await loadHook(action.path);
   hookTrace("hook-import-end");
   if (typeof mod.run !== "function") {
     text(2, `aidlc engine hook ${action.name}: hook does not export run(input)\n`);
     return 1;
   }
-  const code = await runHookModule(mod.run, await readStdin());
+  const code = await runHookModule(mod.run as (input: string) => number | Promise<number>, await readStdin());
   hookTrace("hook-run-end", { code });
   return code;
 }
@@ -3402,7 +3415,7 @@ async function runGroupMember(
     // Named phases, because this process loads the hook's code where a hook of
     // its own would: the trace shows which hook was loaded and that it was.
     hookTrace("hook-import-begin", { hook: member.hook });
-    const mod = await import(pathToFileURL(member.path).href);
+    const mod = await loadHook(member.path);
     hookTrace("hook-import-end", { hook: member.hook });
     if (typeof mod.run !== "function") {
       collected.push(
