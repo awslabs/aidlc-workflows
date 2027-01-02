@@ -726,7 +726,8 @@ Commit (an edit, or a commit, after finalize). A committed change put back on
 disk but not committed still counts, since the commit would land; a
 never-added file there counts when the Unit's source manifest names it by name
 (a folder entry does not claim the build output under it); an edit under
-`assume-unchanged` or `skip-worktree` counts; and a change to the executable
+`assume-unchanged` or `skip-worktree` counts, and so does a same-size edit in
+the second the index was written; and a change to the executable
 bit alone counts where `core.fileMode` is on (never on Windows). A file whose
 bytes and mode are what Git would check out is untouched, whatever a
 line-ending rule or filter makes of it, and an untracked Git repository a build
@@ -739,7 +740,8 @@ the Unit's source manifest lists it, and for a folder every file under it) and
 run the check, the review and finalize again, or leave the files out with `git
 restore --staged --worktree` (from the start commit for a committed change,
 from the Source Commit at a landing; `git submodule update --init` after it for
-a submodule), `git rm --cached --ignore-unmatch` for a new file, and past ten
+a submodule, and `git update-index --no-skip-worktree` before it for a
+skip-worktree file), `git rm --cached --ignore-unmatch` for a new file, and past ten
 files the same two on their folders where nothing else there differs, taking
 a never-added file off the source manifest, and at the check committing that
 where the change was committed. The worktree stays. A bypassed convergence

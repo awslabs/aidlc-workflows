@@ -17,7 +17,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, ut
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { sourceBoundaryDroppedTrackedPaths } from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
+import { droppedTrackedPathsMessage, sourceBoundaryDroppedTrackedPaths } from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
@@ -343,6 +343,102 @@ describe("what is not the Unit's", () => {
     git(clone, ["add", "."]);
     git(clone, [...ID, "commit", "-qm", "x"]);
     expect(checked(pd).code).toBe(0);
+  });
+});
+
+// A plain repository with tracked files under build/, for the cases that need
+// Git state a swarm fixture cannot set up: file times, index bits.
+function plainRepo(files: readonly string[], text = "export const tool = 1;\n"): string {
+  const repoDir = mkdtempSync(join(tmpdir(), "aidlc-build-plain-"));
+  subs.push(repoDir);
+  git(repoDir, ["init", "-q", "-b", "main"]);
+  for (const path of files) {
+    mkdirSync(join(repoDir, path, ".."), { recursive: true });
+    writeFileSync(join(repoDir, path), text);
+  }
+  git(repoDir, ["add", "-A"]);
+  git(repoDir, [...ID, "commit", "-qm", "init"]);
+  return repoDir;
+}
+
+// Runs every command the line's way back gives, as a person would in bash.
+function followWayBack(repoDir: string, line: string): void {
+  const way = /To leave (?:it|them) out, run (.*?) there[.,]/.exec(line);
+  expect(way, line).not.toBeNull();
+  for (const command of (way as RegExpExecArray)[1].split(" and ")) {
+    const run = Bun.spawnSync(["bash", "-c", command], { cwd: repoDir });
+    expect(run.exitCode, `${command}\n${run.stderr}`).toBe(0);
+  }
+}
+
+describe("a file Git is told to skip", () => {
+  test("a skip-worktree file's way back clears the bit first, and running it goes on", () => {
+    const pd = project();
+    const child = started(pd);
+    git(child, ["update-index", "--skip-worktree", TOOL]);
+    writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    const stopped = checked(pd);
+    expect(stopped.detail).toContain(`run git update-index --no-skip-worktree -- ${TOOL} and git restore --staged --worktree -- ${TOOL} there`);
+
+    followWayBack(child, stopped.detail ?? "");
+    expect(checked(pd).code).toBe(0);
+    expect(readFileSync(join(child, TOOL), "utf-8")).toBe("export const tool = 1;\n");
+  });
+
+  test("at a landing, and past ten files, the way back clears the bit too and leads back", () => {
+    for (const count of [1, 12]) {
+      const files = Array.from({ length: count }, (_, at) => `build/f${at}.ts`);
+      const repoDir = plainRepo(files);
+      for (const file of files) {
+        git(repoDir, ["update-index", "--skip-worktree", file]);
+        writeFileSync(join(repoDir, file), "export const tool = 22;\n");
+      }
+      const head = git(repoDir, ["rev-parse", "HEAD"]);
+      const found = sourceBoundaryDroppedTrackedPaths(repoDir, head) as { paths: string[] };
+      expect(found.paths).toHaveLength(count);
+      followWayBack(repoDir, droppedTrackedPathsMessage(repoDir, found.paths, head, "the merge again", true));
+      expect(sourceBoundaryDroppedTrackedPaths(repoDir, head), `${count} files`).toEqual({ paths: [] });
+    }
+  });
+
+  test("an assume-unchanged file's way back runs as it is", () => {
+    const repoDir = plainRepo([TOOL]);
+    git(repoDir, ["update-index", "--assume-unchanged", TOOL]);
+    writeFileSync(join(repoDir, TOOL), "export const tool = 2;\n");
+    const found = sourceBoundaryDroppedTrackedPaths(repoDir, "HEAD") as { paths: string[] };
+    expect(found.paths).toEqual([TOOL]);
+    followWayBack(repoDir, droppedTrackedPathsMessage(repoDir, found.paths, "HEAD", "the check again"));
+    expect(sourceBoundaryDroppedTrackedPaths(repoDir, "HEAD")).toEqual({ paths: [] });
+  });
+});
+
+describe("an edit in the same second the index was written", () => {
+  // The edit keeps the file's size and time, so only Git's racy-entry rule (an
+  // entry as new as the index is read again) can see it. ctime is left out so
+  // the case does not hang on the clock.
+  const T = new Date(2020, 0, 1, 10, 0, 0);
+  const racy = (bit: string | null, edited: boolean) => {
+    const repoDir = plainRepo([TOOL]);
+    git(repoDir, ["config", "core.trustctime", "false"]);
+    utimesSync(join(repoDir, TOOL), T, T);
+    git(repoDir, ["update-index", "--refresh"]);
+    if (bit !== null) git(repoDir, ["update-index", bit, TOOL]);
+    if (edited) writeFileSync(join(repoDir, TOOL), "export const tool = 2;\n");
+    utimesSync(join(repoDir, TOOL), T, T);
+    utimesSync(git(repoDir, ["rev-parse", "--path-format=absolute", "--git-path", "index"]), T, T);
+    return sourceBoundaryDroppedTrackedPaths(repoDir, "HEAD");
+  };
+
+  test("is seen, with or without a bit that hides it", () => {
+    for (const bit of [null, "--assume-unchanged", "--skip-worktree"]) {
+      expect(racy(bit, true), String(bit)).toEqual({ paths: [TOOL] });
+    }
+  });
+
+  test("a file nobody changed in that second is still untouched", () => {
+    for (const bit of [null, "--assume-unchanged", "--skip-worktree"]) {
+      expect(racy(bit, false), String(bit)).toEqual({ paths: [] });
+    }
   });
 });
 

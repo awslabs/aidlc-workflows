@@ -17,7 +17,7 @@
 // or a folder the person left out themselves since (leftOutInTheirWords).
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { quoted } from "./aidlc-brought-files.ts";
@@ -770,28 +770,28 @@ export function sourceBoundaryDroppedTrackedPaths(
       .filter((path) => path !== "" && claims.claims.has(`\0${path}`));
     const own = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], process.env);
     const ownIndex = own.status === 0 ? own.stdout.trim() : "";
-    if (ownIndex !== "" && existsSync(ownIndex)) copyFileSync(ownIndex, indexFile);
+    const ownStat = ownIndex === "" ? undefined : statSync(ownIndex, { throwIfNoEntry: false });
+    if (ownStat !== undefined) copyFileSync(ownIndex, indexFile);
     else {
       const seeded = git(["read-tree", "HEAD"]);
       if (seeded.status !== 0) return failed("Git could not read the worktree's HEAD", seeded);
     }
     // assume-unchanged, or skip-worktree over a file that is on disk, would
     // hide an edit from `add -A`, and the Source Commit, read from HEAD, keeps
-    // neither bit. A skip-worktree file a sparse checkout left off disk stays.
-    const flags = git(["ls-files", "-v", "-z", "--", ...CONDITIONAL_PATHSPECS]);
+    // neither bit. Entered again without their file times, those entries are
+    // read again, as a same-size edit in the second they were written would
+    // otherwise pass. A skip-worktree file a sparse checkout left off disk stays.
+    const flags = git(["ls-files", "-s", "-v", "-z", "--", ...CONDITIONAL_PATHSPECS]);
     if (flags.status !== 0) return failed("Git could not read the worktree's index", flags);
-    const entries = flags.stdout.split("\0").filter((entry) => entry.length > 2);
-    // With --stdin Git applies only the last such option, so one run each.
-    for (const [option, hides] of [
-      ["--no-assume-unchanged", (tag: string) => /[a-z]/.test(tag)],
-      ["--no-skip-worktree", (tag: string) => tag.toUpperCase() === "S"],
-    ] as const) {
-      const hidden = entries.filter((entry) => hides(entry[0]) &&
-        (option === "--no-assume-unchanged" || existsSync(join(worktree, entry.slice(2))))).map((entry) => entry.slice(2));
-      if (hidden.length === 0) continue;
-      const shown = git(["update-index", option, "-z", "--stdin"], env, hidden.map((path) => `${path}\0`).join(""));
+    const hidden = flags.stdout.split("\0").filter((entry) => entry.length > 2).filter((entry) =>
+      /[a-z]/.test(entry[0]) || (entry[0] === "S" && existsSync(join(worktree, entry.slice(entry.indexOf("\t") + 1)))));
+    if (hidden.length > 0) {
+      const shown = git(["update-index", "-z", "--index-info"], env, hidden.map((entry) => `${entry.slice(2)}\0`).join(""));
       if (shown.status !== 0) return failed("Git could not read the worktree's index", shown);
     }
+    // Git reads an entry as new as its index again (a same-second edit keeps
+    // size and time), so the copy keeps the time of the index it copies.
+    if (ownStat !== undefined) utimesSync(indexFile, ownStat.atime, ownStat.mtime);
     // Only those folders matter here: the rest of the worktree is the review's.
     // `add` refuses a pathspec nothing matches, so only the names there are.
     const there = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...CONDITIONAL_PATHSPECS]);
@@ -956,6 +956,9 @@ export function droppedTrackedPathsMessage(
     : listed(git(["diff", "--name-only", "-z", "--no-renames", landsFrom, "HEAD"])) ?? new Set<string>();
   const anyCommitted = paths.some((path) => committed.has(path));
   const untracked = listed(git(["ls-files", "-z", "--others", "--exclude-standard"])) ?? new Set<string>();
+  // git restore and git rm leave a skip-worktree entry alone, so its bit goes first.
+  const skipped = new Set((git(["ls-files", "-v", "-z"]).stdout ?? "").split("\0")
+    .filter((entry) => /^[Ss] /.test(entry)).map((entry) => entry.slice(2)));
   const unlisted = paths.filter((path) => !had.has(path) && untracked.has(path));
   const back = paths.filter((path) => had.has(path));
   const fresh = paths.filter((path) => !had.has(path) && !untracked.has(path));
@@ -978,6 +981,7 @@ export function droppedTrackedPathsMessage(
     const restored = folders.filter((folder) => [...had].some((path) => path.startsWith(`${folder}/`)));
     const modules = back.filter((path) => gitlinks.has(path));
     commands = [
+      ...(paths.some((path) => skipped.has(path)) ? [`git ls-files -- ${folderArgs} | git update-index --no-skip-worktree --stdin`] : []),
       `git rm -r -q --cached --ignore-unmatch -- ${folderArgs}`,
       ...(restored.length > 0 ? [`git restore --source=${landsFrom} --staged --worktree -- ${argv(restored)}`] : []),
       ...(modules.length > 0 ? [`git submodule update --init -- ${argv(modules)}`] : []),
@@ -986,7 +990,9 @@ export function droppedTrackedPathsMessage(
     const backArgs = argv(back);
     const freshArgs = argv(fresh);
     const modules = back.filter((path) => gitlinks.has(path));
+    const unskip = [...back, ...fresh].filter((path) => skipped.has(path));
     commands = backArgs === null || freshArgs === null ? null : [
+      ...(unskip.length > 0 ? [`git update-index --no-skip-worktree -- ${argv(unskip)}`] : []),
       ...(back.length > 0 ? [`git restore${source} --staged --worktree -- ${backArgs}`] : []),
       ...(modules.length > 0 ? [`git submodule update --init -- ${argv(modules)}`] : []),
       ...(fresh.length > 0 ? [`git rm -q --cached --ignore-unmatch -- ${freshArgs}`] : []),
