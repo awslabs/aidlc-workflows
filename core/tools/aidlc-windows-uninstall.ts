@@ -173,7 +173,7 @@ export function windowsUninstallStillFinishingLine(
 // What the person is told when recovery relaunched an interrupted uninstall.
 // The cleanup runs in the background and removes aidlc, so another command is
 // not told to run again (as in windowsUninstallStillFinishingLine); only a
-// reinstall is, because that is how it is back.
+// reinstall is, because it brings aidlc back.
 export function windowsUninstallResumedLine(
   resumed: number,
   command: "install" | "uninstall" | "other",
@@ -184,7 +184,9 @@ export function windowsUninstallResumedLine(
     : `AI-DLC is finishing ${resumed} uninstalls that were interrupted earlier`) +
     (lastAttempts.length > 0 ? ` (last attempt ${lastAttempts.join("; ")})` : "");
   if (command === "install") return `${finishing}. Nothing was changed; run the installer again in a minute.`;
-  if (command === "uninstall") return `${finishing}; it needs nothing more.`;
+  if (command === "uninstall") {
+    return `${finishing}. It is done when the aidlc command is no longer found; if aidlc still runs after a few minutes, aidlc doctor shows what is left.`;
+  }
   return `${finishing}, so this command was not run.`;
 }
 
