@@ -3241,6 +3241,27 @@ function fenced(text: string): string {
   return `${fence}text\n${text}\n${fence}`;
 }
 
+/** The bytes as they are, or the same text with every line ending the other way: for a text file those are one
+ *  document. */
+function sameText(bytes: Buffer, expected: string): boolean {
+  const lf = bytes.toString("latin1").replace(/\r\n/g, "\n");
+  return [lf, lf.replace(/\n/g, "\r\n")].some((text) => sha256Hex(Buffer.from(text, "latin1")) === expected);
+}
+
+/** Whether a managed document's file still holds the bytes its text was read from. A file that is gone does not.
+ *  One that is there but cannot be read here (over the size cap, say) is not judged, and is named as before. */
+function managedSourceMatches(projectDir: string, space: string, row: DocumentRow): boolean {
+  const abs = join(knowledgeDir(projectDir, space), row.source.path.split("/").join(sep));
+  try {
+    const bytes = readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP);
+    // Only for what was read as text: a Word, Excel or PDF file's bytes are compared as they are.
+    const text = row.extraction.extractor?.name === BUILTIN_TEXT.name || row.extraction.extractor?.name === BUILTIN_HTML.name;
+    return sha256Hex(bytes) === row.sha256 || (text && sameText(bytes, row.sha256));
+  } catch {
+    return existsSync(abs);
+  }
+}
+
 /** The card's Markdown, or null when no document this work may read has current text. */
 export function documentsCard(projectDir: string, space: string, intentUuid: string | null): string | null {
   // A redirected knowledge root is refused here as every reader refuses it; the engine goes on without the card.
@@ -3255,6 +3276,9 @@ export function documentsCard(projectDir: string, space: string, intentUuid: str
   for (const row of listed) {
     const content = verifiedContentBytes(projectDir, space, row);
     if (content === null || row.content === undefined) continue;
+    // Text read from a file that has since been edited or deleted is not the team's document any more: the step's
+    // line names the file instead.
+    if (row.source.kind === "managed" && !managedSourceMatches(projectDir, space, row)) continue;
     if (entries.length >= CARD_DOCUMENTS_MAX) {
       more++;
       continue;
@@ -3303,6 +3327,7 @@ export function documentsCard(projectDir: string, space: string, intentUuid: str
 export type UnreadReason =
   | "new"
   | "changed"
+  | "removed"
   | "no-reader"
   | "not-utf8"
   | "office"
@@ -3315,6 +3340,9 @@ export interface UnreadDocument {
   /** The row's own key: the path under the space's knowledge/ folder. */
   path: string;
   reason: UnreadReason;
+  /** For a file that gave text and was edited since it was added, or any that was deleted: the bytes it was added
+   *  with, so the next change is named too. */
+  since?: string;
 }
 
 /** The names the no-reader line asks for. A file that already has one and still
@@ -3359,9 +3387,10 @@ function readThroughCopy(original: string, readable: readonly string[]): boolean
 }
 
 /**
- * The files under documents/ the stages cannot read yet (not in the index, or
- * in it with no text), each with why. A redirected knowledge root is refused as
- * every reader refuses it; the engine and doctor then say nothing.
+ * The files under documents/ the stages have no current text of, each with why:
+ * not in the index, in it with no text, edited since their text was read, or
+ * deleted. A redirected knowledge root is refused as every reader refuses it;
+ * the engine and doctor then say nothing.
  */
 export function unreadDocuments(projectDir: string, space: string): UnreadDocument[] {
   assertKnowledgeRootTrusted(projectDir, space);
@@ -3371,26 +3400,45 @@ export function unreadDocuments(projectDir: string, space: string): UnreadDocume
   for (const row of readIndex(projectDir, space).documents) {
     if (row.source.kind === "managed" && !isTombstoned(row)) rows.set(row.source.path, row);
   }
-  const found = walkDocuments(folder).map((abs) => {
+  const found = walkDocuments(folder).map((abs): { path: string; reason: UnreadReason | null; since?: string } => {
     const path = portableSourcePath(projectDir, space, abs);
     const row = rows.get(path);
-    return { path, reason: row === undefined ? "new" as const : unreadReason(row, abs) };
+    if (row === undefined) return { path, reason: "new" };
+    // A row that already has a reason keeps it: a file that gave no text has no old text to leave out.
+    const reason = unreadReason(row, abs);
+    if (reason !== null || managedSourceMatches(projectDir, space, row)) return { path, reason };
+    return { path, reason: "changed", since: row.sha256 };
   });
-  const readable = found.filter((file) => file.reason === null).map((file) => file.path);
+  const there = new Set(found.map((file) => file.path));
+  for (const [path, row] of rows) {
+    // Under documents/ only, and only when the file is truly gone: one the walk skips is left to sync.
+    if (there.has(path) || !path.startsWith("documents/")) continue;
+    if (!existsSync(join(knowledgeDir(projectDir, space), path.split("/").join(sep)))) {
+      found.push({ path, reason: "removed", since: row.sha256 });
+    }
+  }
+  // A copy whose file was edited still stands for its original: it is named itself, and the next sync reads it.
+  // One that a rebind left to be read again has no text until the next sync, so it does not stand.
+  const readable = found
+    .filter((file) => file.reason === null || (file.reason === "changed" && file.since !== undefined))
+    .map((file) => file.path);
   return found.filter((file): file is UnreadDocument =>
     file.reason !== null &&
-    (file.reason === "new" || file.reason === "changed" || !readThroughCopy(file.path, readable))
+    (file.reason === "new" || file.reason === "changed" || file.reason === "removed" || !readThroughCopy(file.path, readable))
   );
 }
 
 const UNREAD_ORDER: readonly UnreadReason[] = [
-  "new", "changed", "no-reader", "not-utf8", "office", "pdf", "no-extractor", "failed", "no-text",
+  "new", "changed", "removed", "no-reader", "not-utf8", "office", "pdf", "no-extractor", "failed", "no-text",
 ];
 // One sentence per kind, the files its subject, so the line reads the same
 // when it is passed on. `them` is "it" for one file, "each" for several.
 const UNREAD_SENTENCES: Readonly<Record<UnreadReason, (names: string, one: boolean) => string>> = {
   new: (names, one) => `${names} ${one ? "is" : "are"} not in the knowledge base yet.`,
-  changed: (names, one) => `${names} changed since ${one ? "it was" : "they were"} added.`,
+  changed: (names, one) =>
+    `${names} changed since ${one ? "it was" : "they were"} added, so this work does not use the old text.`,
+  removed: (names, one) =>
+    `${names} ${one ? "is" : "are"} gone since ${one ? "it was" : "they were"} added, so this work does not use ${one ? "its" : "their"} text.`,
   "no-reader": (names, one) =>
     `The knowledge base has no reader for ${names}: save ${one ? "it" : "each"} as .md, .txt or .csv beside ${one ? "it" : "the original"}.`,
   "not-utf8": (names, one) =>
@@ -3423,18 +3471,40 @@ function documentsFolder(projectDir: string, space: string): string {
   return `${toPosix(relative(projectDir, documentsDir(projectDir, space)))}/`;
 }
 
-/** Doctor's row: every file the knowledge base cannot read yet, in the step's words. */
+/** A file the knowledge base did read, edited or deleted since. */
+function isStale(file: UnreadDocument): boolean {
+  return file.reason === "changed" || file.reason === "removed";
+}
+
+/** Doctor's row: every file the knowledge base cannot read yet or holds old text of, in the step's words. */
 export function unreadDocumentsLabel(projectDir: string, space: string, files: readonly UnreadDocument[]): string {
-  return `Documents AI-DLC's knowledge base cannot read yet in ${documentsFolder(projectDir, space)}: ${unreadGroups(files)}`;
+  const what = files.some(isStale) ? "is not up to date for" : "cannot read yet";
+  return `Documents AI-DLC's knowledge base ${what} in ${documentsFolder(projectDir, space)}: ${unreadGroups(files)}`;
 }
 
 function unreadDocumentsLine(projectDir: string, space: string, files: readonly UnreadDocument[]): string {
-  const count = files.length === 1 ? "1 file" : `${files.length} files`;
-  return `AI-DLC's knowledge base cannot read ${count} in ${documentsFolder(projectDir, space)} yet, so this work ` +
-    `goes on without ${files.length === 1 ? "it" : "them"}. ${unreadGroups(files)} ` +
-    `Run \`${entrySkillInvocation()} knowledge sync\` ${files.every((file) => file.reason === "new" || file.reason === "changed" || file.reason === "office" || file.reason === "pdf")
-      ? `to add ${files.length === 1 ? "it" : "them"}`
-      : "after that"}.`;
+  const sync = `\`${entrySkillInvocation()} knowledge sync\``;
+  const folder = documentsFolder(projectDir, space);
+  const parts: string[] = [];
+  const unread = files.filter((file) => !isStale(file));
+  if (unread.length > 0) {
+    const count = unread.length === 1 ? "1 file" : `${unread.length} files`;
+    parts.push(`AI-DLC's knowledge base cannot read ${count} in ${folder} yet, so this work ` +
+      `goes on without ${unread.length === 1 ? "it" : "them"}. ${unreadGroups(unread)} ` +
+      `Run ${sync} ${unread.every((file) => file.reason === "new" || file.reason === "office" || file.reason === "pdf")
+        ? `to add ${unread.length === 1 ? "it" : "them"}`
+        : "after that"}.`);
+  }
+  const stale = files.filter(isStale);
+  if (stale.length > 0) {
+    const what = stale.every((file) => file.reason === "changed")
+      ? `to pick up the new text`
+      : stale.every((file) => file.reason === "removed")
+        ? `to take ${stale.length === 1 ? "it" : "them"} out of the knowledge base`
+        : "to bring the knowledge base up to date";
+    parts.push(`In ${folder}: ${unreadGroups(stale)} Run ${sync} ${what}.`);
+  }
+  return parts.join(" ");
 }
 
 // Each file is named once per work: the said mark keeps every entry the work's
@@ -3475,7 +3545,8 @@ export function unreadDocumentsNotice(
   if (work.intent === null) return null;
   const files = unreadDocuments(projectDir, work.space);
   const said = readUnreadSaid(projectDir, work.intent, work.space);
-  const entry = (file: UnreadDocument): string => `${file.reason}\t${file.path}`;
+  const entry = (file: UnreadDocument): string =>
+    `${file.reason}\t${file.path}${file.since === undefined ? "" : `\t${file.since}`}`;
   const fresh = files.filter((file) => !said.has(entry(file)));
   if (fresh.length === 0) return null;
   return {

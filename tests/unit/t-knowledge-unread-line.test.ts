@@ -10,7 +10,7 @@
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -28,10 +28,12 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import {
+  documentsCard,
   documentsDir,
   markUnreadDocumentsSaid,
   onboard,
   readIndex,
+  rebindDocument,
   unreadDocuments,
   unreadDocumentsNotice,
   WORD_DOCX_MIME,
@@ -241,5 +243,83 @@ describe("t-knowledge-unread-line: documents the agents cannot read are named on
     add();
     // The copy beside mapping.xls covers it; codes.md is in another folder, so sub/codes.xls is still named.
     expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([{ path: "documents/sub/codes.xls", reason: "no-reader" }]);
+
+    // The copy saved again before the next sync still stands for its original, also when that was saved again too.
+    const named = (): string[][] => unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason]);
+    const copyOnly = [["documents/mapping-Rules.csv", "changed"], ["documents/sub/codes.xls", "no-reader"]];
+    put("mapping-Rules.csv", "Section,Rule\n4.1,Second approver over 9000\n");
+    expect(named()).toEqual(copyOnly);
+    put("mapping.xls", Buffer.concat([XLS_BYTES, Buffer.from([0x03])]));
+    expect(named()).toEqual(copyOnly);
+
+    // A copy that a rebind left to be read again has no text until the next sync, so its original is named too.
+    const copy = readIndex(proj, DEFAULT_SPACE).documents.find((row) => row.source.path === "documents/mapping-Rules.csv")!;
+    rebindDocument(proj, DEFAULT_SPACE, copy.id, join(documentsDir(proj, DEFAULT_SPACE), "mapping-Rules.csv"), new Date().toISOString());
+    expect(named().map(([path]) => path)).toEqual(["documents/mapping-Rules.csv", "documents/mapping.xls", "documents/sub/codes.xls"]);
+
+    // A deleted copy does not stand for its original either.
+    rmSync(join(documentsDir(proj, DEFAULT_SPACE), "mapping-Rules.csv"));
+    expect(named().map(([path]) => path)).toContain("documents/mapping.xls");
+  });
+
+  test("a document edited or deleted since it was added is named and its old text leaves the card; a touch is quiet", () => {
+    seedStateFile(proj, "state-mid-ideation.md");
+    put("refunds.md", "Refunds are allowed within 30 days of purchase.\n");
+    add();
+    const path = join(documentsDir(proj, DEFAULT_SPACE), "refunds.md");
+    const card = (): string => documentsCard(proj, DEFAULT_SPACE, null) ?? "";
+
+    // Touched, or written again with the same bytes: nothing to say.
+    utimesSync(path, new Date(), new Date(Date.now() + 60_000));
+    put("refunds.md", "Refunds are allowed within 30 days of purchase.\n");
+    expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([]);
+    expect(card()).toContain("within 30 days");
+
+    put("refunds.md", "Refunds are allowed within 14 days of purchase.\n");
+    expect(unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason])).toEqual([["documents/refunds.md", "changed"]]);
+    expect(card()).not.toContain("within 30 days");
+    const line = (): string => unreadDocumentsNotice(proj)?.line ?? "";
+    expect(line()).toContain('"refunds.md" changed since it was added, so this work does not use the old text.');
+    expect(line()).toContain("knowledge sync` to pick up the new text.");
+    expect(line()).not.toContain("cannot read");
+
+    rmSync(path);
+    expect(unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason])).toEqual([["documents/refunds.md", "removed"]]);
+    expect(card()).not.toContain("within 30 days");
+    expect(line()).toContain('"refunds.md" is gone since it was added, so this work does not use its text.');
+    expect(line()).toContain("knowledge sync` to take it out of the knowledge base.");
+
+    // A new file beside it keeps its own sentence.
+    put("limits.md", "At most 80 characters.\n");
+    expect(line()).toContain(`${LEAD} 1 file`);
+    expect(line()).toContain('"limits.md" is not in the knowledge base yet.');
+    expect(line()).toContain('"refunds.md" is gone');
+  });
+
+  test("a text document whose line endings alone changed is the same document; other bytes are not", () => {
+    seedStateFile(proj, "state-mid-ideation.md");
+    const stale = (): string[] => unreadDocuments(proj, DEFAULT_SPACE).map((file) => file.path);
+    const word = readFileSync(join(FIXTURES_DIR, "documents", "spec.docx"));
+    put("unix.md", "# Rules\nRefunds within 30 days.\n");
+    put("windows.txt", "# Rules\r\nRefunds within 30 days.\r\n");
+    put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\ntwo\n")]));
+    put("spec.docx", word);
+    add();
+    const before = stale();
+    put("unix.md", "# Rules\r\nRefunds within 30 days.\r\n");
+    put("windows.txt", "# Rules\nRefunds within 30 days.\n");
+    expect(stale()).toEqual(before);
+    expect(documentsCard(proj, DEFAULT_SPACE, null)).toContain("within 30 days");
+
+    // The old spreadsheet gave no text: edited, it keeps its own sentence, and no new text is promised.
+    put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\r\ntwo\r\n")]));
+    const line = unreadDocumentsNotice(proj)?.line;
+    expect(line).toContain('The knowledge base has no reader for "old.xls": save it as .md, .txt or .csv beside it.');
+    expect(line).not.toContain("to pick up the new text");
+    expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([{ path: "documents/old.xls", reason: "no-reader" }]);
+
+    // A Word file's bytes are compared as they are.
+    put("spec.docx", Buffer.from(word.toString("latin1").replace(/\n/g, "\r\n"), "latin1"));
+    expect(unreadDocuments(proj, DEFAULT_SPACE).find((file) => file.path === "documents/spec.docx")?.reason).toBe("changed");
   });
 });
