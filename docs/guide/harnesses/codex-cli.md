@@ -342,6 +342,10 @@ implicit skill matching so 37 runner descriptions don't pollute the index).
   that supported event re-injects the workflow mission before the first
   post-compaction continuation. This immediate drain is why AI-DLC requires
   Codex >= 0.145.0.
+- **A hook that fails on its own** (it throws, or its file cannot load) refuses
+  nothing: your call goes ahead. Its error line is kept in
+  `<record>/.aidlc-engine/hooks-health/<hook>.drops`, which `$aidlc --doctor`
+  reads and names.
 - **Artifact audit fidelity**: in headless `codex exec` runs the model often
   writes files via shell heredocs, which bypass the `apply_patch` hook
   matcher — `ARTIFACT_*` rows can be sparse. Interactive TUI sessions (where
