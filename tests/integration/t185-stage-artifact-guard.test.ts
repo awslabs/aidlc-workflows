@@ -1170,6 +1170,20 @@ X. Other (please specify)
       expect(result.out).toContain("Unreviewed Notes");
     });
 
+    // A later round written as a section of its own is a file that was read
+    // and fails the format, not one that could not be read: the code is what
+    // the guard-recovery ask offers its repair from (#4418).
+    test("names a readable questions file that breaks the format SUMMARY_FILE_INVALID", () => {
+      const result = summaryMutationResult(
+        proj,
+        (body) => `${body}\n## Follow-up after review: open questions\n\nSomething\n`,
+      );
+      expect(result.rc).not.toBe(0);
+      expect(result.out).toContain("unsupported H2 heading");
+      expect(result.out).toContain("SUMMARY_FILE_INVALID");
+      expect(result.out).not.toContain("SUMMARY_FILE_UNREADABLE");
+    });
+
     test("does not let an escaped comment marker hide a later heading", () => {
       const result = summaryMutationResult(
         proj,
