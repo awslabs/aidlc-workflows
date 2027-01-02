@@ -21022,7 +21022,7 @@ interface WorkspaceSourceExclusionContext {
   exactPaths: string[];
 }
 
-function worktreeSourceExclusionContext(
+export function worktreeSourceExclusionContext(
   projectDir: string,
 ): WorkspaceSourceExclusionContext | null {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
@@ -21068,7 +21068,7 @@ function worktreeSourceExclusionContext(
   return { carriesWorkspaceShell: false, exactPaths };
 }
 
-function sourceGitExclusionPathspecs(
+export function sourceGitExclusionPathspecs(
   carriesWorkspaceShell: boolean,
   repoDir?: string,
 ): string[] {
@@ -21174,7 +21174,7 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES = new Set<string>([
 // vim's first swap names (.swp, .swo, .swn, .swm) and editor `~` backups. The
 // range stops at m so a real `.swf` asset stays source.
 const SOURCE_FINGERPRINT_EDITOR_ARTIFACT_RE = /(?:\.sw[m-p]|~)$/;
-function sourceFingerprintHardExcludedFile(name: string): boolean {
+export function sourceFingerprintHardExcludedFile(name: string): boolean {
   return (
     SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES.has(name) ||
     name.startsWith(".coverage.") ||
@@ -21308,7 +21308,7 @@ export function recordedSourceListingUnderCurrentBoundary(
 ): WorkspaceSourceListing {
   return listingUnderBoundary(recorded, current, then);
 }
-const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
+export const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
   SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES.map(
     (name) => `:(glob)**/${name}/**`,
   );
@@ -21318,7 +21318,7 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
 // cannot change the boundary. Real source beneath them must be named explicitly
 // in .aidlc-source-paths.json; registered paths are content-bound regardless of
 // extension or binary/text encoding.
-const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
+export const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
   "build",
   "coverage",
   "dist",
@@ -21329,7 +21329,7 @@ const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
 const SOURCE_FINGERPRINT_CONDITIONAL_DIRS = new Set<string>(
   SOURCE_FINGERPRINT_CONDITIONAL_NAMES,
 );
-const SOURCE_FINGERPRINT_CONDITIONAL_GLOBS =
+export const SOURCE_FINGERPRINT_CONDITIONAL_GLOBS =
   SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map(
     (name) => `:(glob)**/${name}/**`,
   );
@@ -21373,7 +21373,7 @@ function manifestDependencyDirs(names: readonly string[], dir: string): Readonly
   if (nugetOwnsPackages(names, dir)) owned.add("packages");
   return owned;
 }
-const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
+export const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
 handOverSourceBoundary({
   names: SOURCE_FINGERPRINT_HARD_EXCLUDED_DIRS,
   rows: SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS,
@@ -22838,7 +22838,7 @@ export function isSourceFileName(name: string): boolean {
   return SOURCE_FILE_EXTENSION.test(name) || SOURCE_FILE_BASENAME.test(name);
 }
 
-function filesystemSourceIdentity(
+export function filesystemSourceIdentity(
   root: string,
   carriesWorkspaceShell: boolean,
   // Paths below the root the walk leaves out: a top-level name (the roof's

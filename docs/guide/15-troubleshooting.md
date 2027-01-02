@@ -773,6 +773,29 @@ nowhere removed, a folder that cannot be read made readable. Then run `/aidlc`
 `.aidlc-source-paths.json`, that file itself is what to correct. `/aidlc --doctor` has a "Workspace source boundary binds"
 check that names the failing path and says which of these applies to you.
 
+If a side-by-side Unit stops with "changes to tracked files ... would not land"
+(or "would land without review"), it changed files your repository tracks (or
+that the Unit added to Git) inside a folder named `build`, `coverage`, `dist`,
+`logs`, `target` or `tmp`. AI-DLC leaves those folders out as build output, so
+it stops rather than land the Unit without them, or land what the Unit
+committed there unreviewed; the Unit's worktree and its changes stay. Only the
+Unit's own changes count: a change you committed on the branch it lands on is
+yours, whichever branch your checkout is on. Whether those files are your code
+is your call. If they are, add them to the `.aidlc-source-paths.json` at the
+root of the Unit's worktree, next to any entries already there, as the message
+shows (for example `{"version":1,"paths":["src/web/build/tool.ts"]}`; past ten
+files it names their folders instead); the file lands with the Unit, so it goes
+in the Unit's list of changed files too (for a folder, with every file under
+it). Then run the check and the review again, and finalize. If the change
+should not land, run the command the message gives in the Unit's worktree:
+`git restore --staged --worktree` puts a changed file back, and `git rm
+--cached` takes a new file back out of Git and leaves it on disk; where the
+Unit had committed the change, commit that too, since a file put back on disk
+alone still lands as committed. A file there that Git never had stops the Unit
+too when its list of changed files names it by name; take it off that list. A
+change to a file's executable bit alone counts as a change wherever Git keeps
+that bit.
+
 A valid Git checkout kept inside the project can share its object store with
 jj, including through a linked worktree. If an older AI-DLC install reports
 "no resolvable HEAD commit" for a commit that Git can read from a jj-created

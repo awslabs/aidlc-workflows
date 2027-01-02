@@ -26,6 +26,14 @@ const THE_PATH = "the path that stops it (doctor names it) is not their code";
 const named = ({ kind }: Unread): boolean => kind === "folder" || kind === "file";
 const unreadIsTheirs = (unread: Unread): string => theirsToSay(`${named(unread) ? `that ${unread.kind}` : "it"} is not their code`, "name it");
 
+/**
+ * Who says whether `what` holds: the person, asked where somebody is there; in
+ * a run nobody attends, the stop, with `then` in the report.
+ */
+export function theirCallLine(what: string, then: string): string {
+  return atHand() ? `Whether ${what} is the person's call, so ask them.` : theirsToSay(what, then);
+}
+
 export const PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY =
   "Repair the source boundary: add the offending path to the exclude list in " +
   ".aidlc-source-paths.json, declare real source under an excluded directory in its " +

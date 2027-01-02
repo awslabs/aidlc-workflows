@@ -92,7 +92,10 @@
 //   - aidlc-bolt fail              -> close a failed unit's Bolt lifecycle
 //     (BOLT_FAILED paired with the BOLT_STARTED that `start --worktree` emitted).
 
-import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import {
+  droppedTrackedPathsMessage, droppedTrackedPathsUnknown, reviewedSourceMoved, sourceBoundaryDroppedTrackedPaths,
+  unitStartCommit,
+} from "./aidlc-swarm-source.ts";
 import { offerStep } from "./aidlc-source-words.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS, EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
@@ -500,6 +503,22 @@ function verdictFor(
         tampered = false;
         tamperNotice = `Unit ${unit} changed its protected test file ${renderChangedPaths([testFile])}; its check passed with that change.`;
       }
+    }
+  }
+  // A passing check over a change that would not land is no convergence: say
+  // so now, while the worktree can still keep it. Finalize runs this before it
+  // writes the Source Commit, so the refusal there is this one too.
+  if (converged && confineError === undefined) {
+    // Against the commit the Unit started from, so a change it committed there
+    // (which would land unreviewed) stops the same way as one it did not.
+    const start = unitStartCommit(projectDir, wt, preparedLandingBranch(readAuditShardEvents(projectDir), null, unit));
+    const stage = getField(childState || parentState, "Current Stage")?.trim() ?? "";
+    const manifest = stage === "" ? null : readUnitSourceManifest(wt, stage, unit, { worktreeRelative: true });
+    const dropped = sourceBoundaryDroppedTrackedPaths(wt, start,
+      manifest?.ok ? { claims: manifest.claims, prefixes: manifest.prefixes } : null, true);
+    if ("error" in dropped) confineError = droppedTrackedPathsUnknown(wt, dropped.error);
+    else if (dropped.paths.length > 0) {
+      confineError = droppedTrackedPathsMessage(wt, dropped.paths, start, "the check and the review again, then finalize");
     }
   }
   return {
@@ -3787,13 +3806,14 @@ function currentSwarmAttempt(projectDir: string): SwarmAttemptStamp | null {
 
 // The branch a Unit's landing goes onto: the one checked out in its repo's main
 // checkout when prepare started it, from the newest SWARM_STARTED row naming
-// the Unit in this batch. Null for a row that names none (a detached checkout,
-// or an earlier release).
-function preparedLandingBranch(rows: readonly AuditShardEvent[], batch: string, unit: string): string | null {
-  const started = latestResumeRow(rows.filter((row) => row.event === "SWARM_STARTED" &&
-    auditBlockField(row.block, "Batch number") === batch &&
-    splitCsv(auditBlockField(row.block, "Unit names") ?? "").includes(unit)));
-  return started === null ? null : auditBlockField(started.block, "Landing branch");
+// the Unit in `batch`, or in any batch where the caller has none (the check).
+// Null for a row that names none (a detached checkout, or an earlier release).
+function preparedLandingBranch(rows: readonly AuditShardEvent[], batch: string | null, unit: string): string | null {
+  const started = rows.filter((row) => row.event === "SWARM_STARTED" &&
+    (batch === null || auditBlockField(row.block, "Batch number") === batch) &&
+    splitCsv(auditBlockField(row.block, "Unit names") ?? "").includes(unit));
+  const latest = latestResumeRow(started) ?? (batch === null ? started.at(-1) ?? null : null);
+  return latest === null ? null : auditBlockField(latest.block, "Landing branch");
 }
 
 function preparedSwarmAttempt(
