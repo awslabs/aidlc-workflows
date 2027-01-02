@@ -23,6 +23,18 @@ consumes:
     required: true
   - artifact: infrastructure-specification
     required: true
+  - artifact: performance-design
+    required: false
+  - artifact: scalability-design
+    required: false
+  - artifact: observability-design
+    required: false
+  - artifact: logical-components
+    required: false
+  - artifact: monitoring-design
+    required: false
+  - artifact: cicd-pipeline
+    required: false
 requires_stage:
   - observability-setup
 sensors:
@@ -43,8 +55,8 @@ outputs: runbooks.md, incident-plan.md, escalation-matrix.md, incident-response-
 ### Step 1: Load Prior Context
 
 - Read observability setup from `<record>/operation/observability-setup/`
-- Read NFR design from `<record>/construction/nfr-design/`
-- Read infrastructure design from `<record>/construction/infrastructure-design/`
+- Read NFR design from `<record>/construction/*/nfr-design/` for all Units or `<record>/construction/nfr-design/` without Units
+- Read infrastructure design from `<record>/construction/*/infrastructure-design/` for all Units or `<record>/construction/infrastructure-design/` without Units
 
 ### Step 2: Generate Clarifying Questions
 

@@ -158,7 +158,11 @@ annotated `expected: true` when the producing stage is off this work's plan
 still missing. A `required: false` consume that is absent is simply dropped —
 an optional input that does not exist is not an input, never a gap. The
 conductor is never pointed at a path that cannot be read; absence-by-design
-arrives as data, not as a failed read.
+arrives as data, not as a failed read. For a stage that runs once in work with
+Units, an input a per-Unit stage writes follows its own rule, required or not:
+where the plan's Units can be read, it stays in `consumes`, once, with
+`{unit-name}` in its path, while any Unit has the file (`units_note` says which),
+and leaves the step when no Unit has it.
 
 ---
 

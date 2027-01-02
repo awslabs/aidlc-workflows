@@ -26,6 +26,14 @@ consumes:
     required: true
   - artifact: infrastructure-specification
     required: true
+  - artifact: scalability-design
+    required: false
+  - artifact: observability-design
+    required: false
+  - artifact: logical-components
+    required: false
+  - artifact: cicd-pipeline
+    required: false
 requires_stage:
   - nfr-design
   - infrastructure-design
@@ -49,8 +57,8 @@ outputs: dashboards.md, alarms.md, slo-config.md, log-queries.md, tracing-config
 
 ### Step 1: Load Prior Context
 
-- Read NFR design (observability strategy) from `<record>/construction/nfr-design/`
-- Read infrastructure design from `<record>/construction/infrastructure-design/`
+- Read NFR design (observability strategy) from `<record>/construction/*/nfr-design/` for all Units or `<record>/construction/nfr-design/` without Units
+- Read infrastructure design from `<record>/construction/*/infrastructure-design/` for all Units or `<record>/construction/infrastructure-design/` without Units
 - Read deployment execution log from `<record>/operation/deployment-execution/`
 
 `express` skips NFR Design and Infrastructure Design by design. When those

@@ -21,6 +21,20 @@ consumes:
     required: true
   - artifact: cicd-pipeline
     required: true
+  - artifact: monitoring-design
+    required: false
+  - artifact: performance-design
+    required: false
+  - artifact: security-design
+    required: false
+  - artifact: scalability-design
+    required: false
+  - artifact: reliability-design
+    required: false
+  - artifact: observability-design
+    required: false
+  - artifact: logical-components
+    required: false
 requires_stage:
   - ci-pipeline
   - infrastructure-design
@@ -47,8 +61,8 @@ outputs: cd-config.md, deployment-strategy.md, rollback-runbook.md, deployment-p
 ### Step 1: Load Prior Context
 
 - Read CI pipeline config from `<record>/construction/ci-pipeline/` (if exists)
-- Read infrastructure design from `<record>/construction/infrastructure-design/` (if exists)
-- Read NFR design (deployment-related NFRs) from `<record>/construction/nfr-design/` (if exists)
+- Read infrastructure design from `<record>/construction/*/infrastructure-design/` for all Units or `<record>/construction/infrastructure-design/` without Units (if exists)
+- Read NFR design (deployment-related NFRs) from `<record>/construction/*/nfr-design/` for all Units or `<record>/construction/nfr-design/` without Units (if exists)
 
 Incremental scopes (`bugfix`, `refactor`, and `security-patch`) and `express`
 skip CI Pipeline and Infrastructure Design by design. On brownfield, inspect

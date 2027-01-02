@@ -13447,6 +13447,43 @@ function reposWithFile(ctx: CodekbCtx, path: string): string[] {
   return ctx.repos.filter((repo) => existsSync(join(ctx.projectDir, ...path.replace(REPO_PLACEHOLDER, repo).split("/"))));
 }
 
+// The Units of this work for a stage that runs once and is handed what a stage
+// per Unit wrote; empty when the plan's Units cannot be read.
+function unitsOfWork(projectDir: string): string[] {
+  const dag = resolveBoltDag(projectDir);
+  return dag.state === "ok" ? dag.units : [];
+}
+
+// The Units whose copy of a UNIT_NAME_PLACEHOLDER path exists on disk (reposWithFile's twin).
+function unitsWithFile(projectDir: string, path: string, units: readonly string[]): string[] {
+  return units.filter((unit) => existsSync(join(projectDir, ...path.replace(UNIT_NAME_PLACEHOLDER, unit).split("/"))));
+}
+
+// Which Units the UNIT_NAME_PLACEHOLDER paths stand for, for the agent
+// (reposNote's twin). A design stage writes a document only for the kinds of
+// Unit it applies to, so when the Units do not all hold the same files the line
+// says which each has. `holders` is each path of the step with the Units that have it.
+function unitsNote(units: readonly string[], holders: ReadonlyMap<string, readonly string[]>): string {
+  const list = (names: readonly string[]) =>
+    names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const lead = `Each path with ${UNIT_NAME_PLACEHOLDER} is one file per Unit`;
+  const groups = new Map<string, { units: string[]; paths: string[] }>();
+  for (const unit of units) {
+    const paths = [...holders].filter(([, having]) => having.includes(unit)).map(([path]) => path);
+    const group = groups.get(paths.join("\n"));
+    if (group) group.units.push(unit);
+    else groups.set(paths.join("\n"), { units: [unit], paths });
+  }
+  if (groups.size === 1) return `${lead} this work covers: ${list(units)}.`;
+  const said = [...groups.values()].map((group) => {
+    const files = group.paths.length === holders.size ? "all of them"
+      : group.paths.length === 0 ? "none of them"
+      : list(group.paths.map((path) => basename(path)));
+    return `${list(group.units)} ${group.units.length === 1 ? "has" : "have"} ${files}`;
+  });
+  return `${lead} that has it: ${said.join("; ")}.`;
+}
+
 // Resolve a consumed artifact under its producer. Compile enforces exactly one
 // producer for every consumed name; unconsumed shared names never reach here.
 // Multi-repo codekb producers resolve to their one REPO_PLACEHOLDER path; an
@@ -13584,7 +13621,9 @@ function skippedBefore(projectDir: string, slug: string): boolean {
 //   - no codekbCtx (the ctx-less test/default path) → no absolute base to
 //     check against; everything stays in `consumes`, exactly as before.
 //   - a path still carrying the {unit-name} placeholder → existence is
-//     unknowable pre-Bolt; it stays in `consumes`.
+//     unknowable pre-Bolt; it stays in `consumes`. For a stage that runs once,
+//     buildRunStageDirective then drops it when the Unit plan can be read and
+//     no Unit has the file.
 function conditionalRuntimeSkipStages(projectDir: string): Set<string> {
   const latestByStage = new Map<string, Map<string, AuditShardEvent>>();
 
@@ -13972,6 +14011,17 @@ function buildRunStageDirective(
     codekbCtx,
     stateContent,
   );
+  // A stage that runs once names each Unit's document once, while any Unit has it.
+  const onceForUnits = !isPerUnit(node) && artifactUnit === UNIT_NAME_PLACEHOLDER && codekbCtx
+    ? unitsOfWork(codekbCtx.projectDir)
+    : [];
+  const holders = new Map<string, string[]>();
+  const inputs = onceForUnits.length === 0 || !codekbCtx ? present : present.filter((path) => {
+    if (!path.includes(UNIT_NAME_PLACEHOLDER)) return true;
+    const having = unitsWithFile(codekbCtx.projectDir, path, onceForUnits);
+    if (having.length > 0) holders.set(path, having);
+    return having.length > 0;
+  });
   const depth = depthOverride ?? (stateContent
     ? getField(stateContent, "Depth")
     : loadScopeMetadata()[scope]?.depth ?? null);
@@ -14007,7 +14057,7 @@ function buildRunStageDirective(
     inline_context_paths: inlineContext.paths,
     gate: computeGate(node, scope, stateContent),
     memory_path: stageMemoryPath(node, artifactUnit, stateContent, recordPrefix, codekbCtx?.projectDir),
-    consumes: present,
+    consumes: inputs,
     produces: resolveProduces(
       node,
       artifactUnit,
@@ -14125,6 +14175,7 @@ function buildRunStageDirective(
   ) {
     directive.repos_note = reposNote(codekbCtx);
   }
+  if (holders.size > 0) directive.units_note = unitsNote(onceForUnits, holders);
   // Before a large analysis starts and when no question put it to the person
   // (a set they named, an unattended run), the step carries what it covers and
   // takes, for the agent to say once.

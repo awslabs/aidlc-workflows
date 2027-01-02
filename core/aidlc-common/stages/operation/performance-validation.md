@@ -23,6 +23,22 @@ consumes:
     required: true
   - artifact: dashboards
     required: true
+  - artifact: security-requirements
+    required: false
+  - artifact: reliability-requirements
+    required: false
+  - artifact: observability-requirements
+    required: false
+  - artifact: tech-stack-decisions
+    required: false
+  - artifact: security-design
+    required: false
+  - artifact: reliability-design
+    required: false
+  - artifact: observability-design
+    required: false
+  - artifact: logical-components
+    required: false
 requires_stage:
   - nfr-requirements
   - nfr-design
@@ -44,8 +60,8 @@ outputs: load-test-plan.md, test-results.md, nfr-validation-matrix.md, performan
 
 ### Step 1: Load Prior Context
 
-- Read NFR requirements from `<record>/construction/nfr-requirements/`
-- Read NFR design from `<record>/construction/nfr-design/`
+- Read NFR requirements from `<record>/construction/*/nfr-requirements/` for all Units or `<record>/construction/nfr-requirements/` without Units
+- Read NFR design from `<record>/construction/*/nfr-design/` for all Units or `<record>/construction/nfr-design/` without Units
 - Read observability configuration from `<record>/operation/observability-setup/`
 
 ### Step 2: Generate Clarifying Questions

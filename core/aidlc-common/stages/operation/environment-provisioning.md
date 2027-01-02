@@ -18,6 +18,12 @@ consumes:
     required: true
   - artifact: cd-config
     required: true
+  - artifact: monitoring-design
+    required: false
+  - artifact: cicd-pipeline
+    required: false
+  - artifact: security-requirements
+    required: false
 requires_stage:
   - infrastructure-design
   - deployment-pipeline
@@ -39,8 +45,8 @@ outputs: environment-inventory.md, validation-report.md, environment-provisionin
 
 ### Step 1: Load Prior Context
 
-- Read infrastructure design from `<record>/construction/infrastructure-design/`
-- Read security requirements from `<record>/construction/nfr-requirements/`
+- Read infrastructure design from `<record>/construction/*/infrastructure-design/` for all Units or `<record>/construction/infrastructure-design/` without Units
+- Read security requirements from `<record>/construction/*/nfr-requirements/` for all Units or `<record>/construction/nfr-requirements/` without Units
 
 ### Step 2: Generate Clarifying Questions
 

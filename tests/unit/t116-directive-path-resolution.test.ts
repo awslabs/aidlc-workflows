@@ -603,6 +603,8 @@ describe("t116 consumes presence split (consumes_absent)", () => {
       e.path.includes("{unit-name}"),
     );
     expect(absentPlaceholder).toEqual([]);
+    // The line that says which Units a path stands for is a run-once stage's.
+    expect(dir).not.toHaveProperty("units_note");
     expect((dir.consumes_absent ?? []).map((e) => e.path)).toContain(
       `${RP}/inception/requirements-analysis/requirements.md`,
     );
@@ -917,5 +919,184 @@ describe("t116 inline context roster", () => {
     const planning = emitFor("state-construction.md", "code-generation");
     expect(planning.mode).toBe("inline");
     expect(planning.inline_context_paths).toEqual([]);
+  });
+});
+
+// ============================================================================
+// A stage that runs once, in work with Units: each document a per-Unit stage
+// wrote is named once, and units_note says which Units have it. The step goes by
+// the files on disk and never asks a Unit's kind; the lists here, written out by
+// hand, are what a service and a user interface get from the design stages.
+// ============================================================================
+describe("t116 a stage that runs once names each Unit's documents once (units_note)", () => {
+  type Step = RunStageDirective & { units_note?: string };
+  type PlannedUnit = { name: string; kind: string; after?: string[]; files: string[] };
+
+  // What each stage is handed of the per-Unit stages, in the step's own order.
+  const DEPLOYMENT_UI = [
+    "infrastructure-design/infrastructure-specification.md",
+    "infrastructure-design/cicd-pipeline.md",
+    "infrastructure-design/monitoring-design.md",
+    "nfr-design/performance-design.md",
+    "nfr-design/security-design.md",
+    "nfr-design/logical-components.md",
+  ];
+  const DEPLOYMENT_SERVICE_ONLY = [
+    "nfr-design/scalability-design.md",
+    "nfr-design/reliability-design.md",
+    "nfr-design/observability-design.md",
+  ];
+  const DEPLOYMENT_SERVICE = [...DEPLOYMENT_UI, ...DEPLOYMENT_SERVICE_ONLY];
+  const PERFORMANCE_UI = [
+    "nfr-requirements/performance-requirements.md",
+    "nfr-design/performance-design.md",
+    "nfr-requirements/security-requirements.md",
+    "nfr-requirements/tech-stack-decisions.md",
+    "nfr-design/security-design.md",
+    "nfr-design/logical-components.md",
+  ];
+  const PERFORMANCE_SERVICE = [
+    ...PERFORMANCE_UI,
+    "nfr-requirements/scalability-requirements.md",
+    "nfr-requirements/reliability-requirements.md",
+    "nfr-requirements/observability-requirements.md",
+    "nfr-design/scalability-design.md",
+    "nfr-design/reliability-design.md",
+    "nfr-design/observability-design.md",
+  ];
+
+  function stepFor(slug: string, units: PlannedUnit[], plan = true): Step {
+    return emitFor("state-operation.md", slug, (proj) => {
+      const write = (rel: string, text: string) => {
+        const abs = join(proj, ...`${RP}/${rel}`.split("/"));
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, text, "utf-8");
+      };
+      if (plan) {
+        write("inception/units-generation/unit-of-work-dependency.md", [
+          "# Unit Dependencies", "", "```yaml", "units:",
+          ...units.flatMap(({ name, kind, after }) => [
+            `  - name: ${name}`, `    kind: ${kind}`, `    depends_on: [${(after ?? []).join(", ")}]`,
+          ]),
+          "```", "",
+        ].join("\n"));
+      }
+      for (const { name, files } of units) {
+        for (const file of files) write(`construction/${name}/${file}`, "# seeded\n");
+      }
+    });
+  }
+  const perUnit = (step: Step) => step.consumes.filter((path) => path.includes("/construction/"));
+  const once = (files: string[]) => files.map((file) => `${RP}/construction/{unit-name}/${file}`);
+
+  test("20: a service and a user interface: each of the nine documents once, and each file only where the Unit has it", () => {
+    const step = stepFor("deployment-pipeline", [
+      { name: "orders", kind: "service", files: DEPLOYMENT_SERVICE },
+      { name: "web", kind: "ui", files: DEPLOYMENT_UI },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(DEPLOYMENT_SERVICE).sort());
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit that has it: orders has all of them; " +
+        "web has infrastructure-specification.md, cicd-pipeline.md, monitoring-design.md, " +
+        "performance-design.md, security-design.md and logical-components.md.",
+    );
+  });
+
+  test("21: the same two Units where required inputs are among the documents only the service has", () => {
+    const step = stepFor("performance-validation", [
+      { name: "orders", kind: "service", files: PERFORMANCE_SERVICE },
+      { name: "web", kind: "ui", files: PERFORMANCE_UI },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(PERFORMANCE_SERVICE).sort());
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit that has it: orders has all of them; " +
+        "web has performance-requirements.md, performance-design.md, security-requirements.md, " +
+        "tech-stack-decisions.md, security-design.md and logical-components.md.",
+    );
+  });
+
+  test("22: Units with the same documents are named together; a Unit that has none is said to have none, whatever its kind", () => {
+    const step = stepFor("deployment-pipeline", [
+      { name: "orders", kind: "service", files: DEPLOYMENT_SERVICE },
+      { name: "web", kind: "ui", files: DEPLOYMENT_UI },
+      { name: "payments", kind: "service", files: DEPLOYMENT_SERVICE },
+      { name: "admin", kind: "ui", files: DEPLOYMENT_UI },
+      { name: "docs", kind: "service", after: ["orders"], files: [] },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(DEPLOYMENT_SERVICE).sort());
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit that has it: " +
+        "admin and web have infrastructure-specification.md, cicd-pipeline.md, monitoring-design.md, " +
+        "performance-design.md, security-design.md and logical-components.md; " +
+        "orders and payments have all of them; docs has none of them.",
+    );
+  });
+
+  test("23: Units that all have every document are only named", () => {
+    const step = stepFor("deployment-pipeline", [
+      { name: "orders", kind: "service", files: DEPLOYMENT_SERVICE },
+      { name: "payments", kind: "service", files: DEPLOYMENT_SERVICE },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(DEPLOYMENT_SERVICE).sort());
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit this work covers: orders and payments.",
+    );
+  });
+
+  test("24: a document no Unit has is not in the step, and the line does not speak of it", () => {
+    const step = stepFor("deployment-pipeline", [
+      { name: "admin", kind: "ui", files: DEPLOYMENT_UI },
+      { name: "web", kind: "ui", files: DEPLOYMENT_UI },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(DEPLOYMENT_UI).sort());
+    expect((step.consumes_absent ?? []).filter((entry) => entry.path.includes("/construction/{unit-name}/"))).toEqual([]);
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit this work covers: admin and web.",
+    );
+    const undesigned = stepFor("deployment-pipeline", [
+      { name: "orders", kind: "service", files: [] },
+      { name: "web", kind: "ui", files: [] },
+    ]);
+    expect(perUnit(undesigned)).toEqual([]);
+    expect(undesigned).not.toHaveProperty("units_note");
+  });
+
+  test("25: a required document no Unit has leaves the step too, and is not told as absent", () => {
+    // Scalability's two documents are required inputs of this stage and a service's alone.
+    const step = stepFor("performance-validation", [
+      { name: "admin", kind: "ui", files: PERFORMANCE_UI },
+      { name: "web", kind: "ui", files: PERFORMANCE_UI },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(PERFORMANCE_UI).sort());
+    expect((step.consumes_absent ?? []).filter((entry) => entry.path.includes("/scalability-"))).toEqual([]);
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit this work covers: admin and web.",
+    );
+  });
+
+  test("26: one Unit is named alone; with no Unit plan the paths stand without a line", () => {
+    const orders = { name: "orders", kind: "service", files: DEPLOYMENT_SERVICE };
+    expect(stepFor("deployment-pipeline", [orders]).units_note).toBe(
+      "Each path with {unit-name} is one file per Unit this work covers: orders.",
+    );
+    const unplanned = stepFor("deployment-pipeline", [orders], false);
+    expect(perUnit(unplanned).sort()).toEqual(once(DEPLOYMENT_SERVICE).sort());
+    expect(unplanned).not.toHaveProperty("units_note");
+  });
+
+  test("27: Build and Test, whose inputs come from Code Generation, gets the line too", () => {
+    const files = [
+      "code-generation/code-generation-plan.md",
+      "code-generation/unit-test-instructions.md",
+      "code-generation/code-summary.md",
+    ];
+    const step = stepFor("build-and-test", [
+      { name: "orders", kind: "service", files },
+      { name: "web", kind: "ui", files },
+    ]);
+    expect(perUnit(step).sort()).toEqual(once(files).sort());
+    expect(step.units_note).toBe(
+      "Each path with {unit-name} is one file per Unit this work covers: orders and web.",
+    );
   });
 });
