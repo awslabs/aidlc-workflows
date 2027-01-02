@@ -1,8 +1,8 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listedPath, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import {
-  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms, sumMovedSince,
 } from "./aidlc-review-manifest.ts";
 export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
@@ -38,6 +38,7 @@ export {
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
 export { stableFileSha256 } from "./aidlc-source-file-record.ts";
+import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, unreadBoundaryStep, unreadBoundaryStop, unreadStageEnd } from "./aidlc-source-words.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -568,6 +569,7 @@ import {
   refuseEngineObserverWrite,
   releaseAuditLock,
   releaseCanonicalOwnerStampedLock,
+  spaceHoldingTheWork,
   spaceRecordRoot,
   withAuditLock,
   workspaceRoot,
@@ -5473,12 +5475,11 @@ export function workflowDisplayName(space: string, intent: { dirName?: unknown; 
   }`;
 }
 
-// Materialize the active-space cursor without overwriting a concurrent explicit
-// switch. A clone does not carry this gitignored file, so SessionStart and any
-// active-intent write recreate the resolved pointer on first use. The exclusive
-// create never replaces a cursor a space switch already wrote.
+// A clone does not carry the gitignored space cursor: SessionStart and any
+// active-intent write create it, naming the space every reading of the work
+// here resolves. Never over a cursor a space switch already wrote.
 export function ensureActiveSpaceCursor(projectDir: string): void {
-  const space = activeSpace(projectDir);
+  const space = spaceHoldingTheWork(projectDir);
   const root = workspaceRoot(projectDir);
   try {
     mkdirSync(root, { recursive: true });
@@ -6637,7 +6638,7 @@ export function fenceKeyBypassed(projectDir: string, sessionId: string | null): 
 
 // Every receipt on disk, newest-irrelevant (callers filter). Reading the dir is
 // how the store is enumerated; there is no index.
-function readPlanApprovalReceipts(
+export function readPlanApprovalReceipts(
   projectDir: string,
 ): Array<{ path: string; receipt: PlanApprovalRuntimeReceipt }> {
   let names: string[];
@@ -20129,10 +20130,9 @@ export function freshReviewReceipts(
         mergedBoltUnits,
       },
     );
-    const fingerprintUsable =
-      artifactFingerprintUsable && currentFingerprint !== null;
-    const fingerprintMatches =
-      fingerprintUsable && currentFingerprintForm(recordedFingerprint) === currentFingerprint;
+    const moved = sumMovedSince(recordedFingerprint, currentFingerprint, currentFingerprintForm);
+    const fingerprintUsable = moved !== null;
+    const fingerprintMatches = moved === false;
     const terminalVerdict = request.recovery
       ? verdict
       : terminalReviewVerdict(
@@ -21381,6 +21381,7 @@ handOverSourceBoundary({
     return sourceFingerprintHardExcludedFile(basename(path)) || (separator <= 0 && aidlcRootSettingsExcluded(path, true));
   },
   sameEntry: sourceListingEntriesEqual,
+  outputs: SOURCE_FINGERPRINT_CONDITIONAL_DIRS,
 });
 
 // The size of the code a repository folder holds, by git's own count: the lines
@@ -22368,16 +22369,9 @@ function noteSourceFailure<T extends null | false>(
   return result;
 }
 
-// The way to repair a source boundary the walk could not finish: the source
-// registry, or, when the walk stopped in a checkout the work recorded, taking
-// that checkout out again.
-export function sourceBoundaryRepairStep(): string {
-  const repo = lastSourceFailure?.repo;
-  return repo?.endsWith("@checkout")
-    ? "Repair .aidlc-source-paths.json or the workspace source boundary, or, if the checkout recorded as " +
-      `${repo} does not hold this work's code, take it out with ` +
-      `\`${aidlcDispatcherInvocation("intent remove-checkout <its path>")}\``
-    : "Repair .aidlc-source-paths.json or the workspace source boundary";
+// The way to repair a source boundary the walk could not finish.
+export function sourceBoundaryRepairStep(then: string, unattended: boolean): string {
+  return unreadBoundaryStep(unreadStageEnd(lastSourceFailure, then, unattended));
 }
 
 export function lastWorkspaceSourceFailure(): WorkspaceSourceFailure | null {
@@ -22403,7 +22397,7 @@ function sourceIdentityBudget(name: string, fallback: number): number {
   return fallback;
 }
 
-function isSourceHarnessShellDir(root: string, name: string): boolean {
+export function isSourceHarnessShellDir(root: string, name: string): boolean {
   if (!isHarnessDirName(name)) return false;
   try {
     const manifestPath = join(
@@ -22489,7 +22483,7 @@ function sourceFingerprintRegistryPaths(
 // build output) that no shipped name covers, so a project is never left with
 // "delete it or override" when such a tree makes the boundary unbindable. Both
 // lists are optional.
-function sourceFingerprintRegistry(
+export function sourceFingerprintRegistry(
   root: string,
   carriesWorkspaceShell: boolean,
   suppliedHarnessShellDirs?: ReadonlySet<string>,
@@ -22542,10 +22536,7 @@ function sourceFingerprintRegistry(
     }
     // A relative path inside the project, or null for anything else.
     const normalizedPath = (raw: unknown): string | null => {
-      const path = String(raw)
-        .replace(/\\/g, "/")
-        .replace(/^\.\/+/, "")
-        .replace(/\/+$/, "");
+      const path = listedPath(String(raw));
       return (
         path.length === 0 ||
         path.length > 4096 ||
@@ -30958,12 +30949,12 @@ function lifecycleResetRemedies(
       return [
         {
           op: "request-changes",
-          action:
-            "Halt unattended execution and ask a human what should change. " +
+          action: unreadBoundaryStop(input, lastSourceFailure) ??
+            ("Halt unattended execution and ask a human what should change. " +
             `Unset AIDLC_UNATTENDED, ask "What should change?" for stage ` +
             `"${reportStage}"${unitContext}, and end the turn. Only after the human ` +
             `answers, ${submitRequestChanges}.` +
-            cost("reject"),
+            cost("reject")),
           requiresHuman: true,
           executableNow: true,
         },
@@ -31028,11 +31019,12 @@ function lifecycleResetRemedies(
       op: "restore-or-jump",
       action:
         (input.attempt.sourceCoverage === "unbindable"
-          ? "This stage is already approved; repair .aidlc-source-paths.json or the " +
-            "workspace source boundary so the application source can be checked, or jump back with " +
-            `${entrySkillInvocation()} --stage ${input.stage} to redo it.`
+          ? approvedUnreadRepair({
+            stage: input.stage, jump: `${entrySkillInvocation()} --stage ${input.stage}`, cost: cost("jump"),
+            unattended: input.humanAuthority.unattended, unreadNow: leavingOutMends(lastSourceFailure),
+          })
           : "This stage is already approved; restore the reviewed source state, or " +
-            `jump back with ${entrySkillInvocation()} --stage ${input.stage} to redo it.`) + cost("jump"),
+            `jump back with ${entrySkillInvocation()} --stage ${input.stage} to redo it.` + cost("jump")),
       ...guardOperation({ kind: "restart-stage", stage: input.stage }),
       requiresHuman: true,
       executableNow: true,
@@ -31289,15 +31281,14 @@ export function evaluateGuardRefusal(
         executableNow: input.attempt.summaryCoverage === "current" && openForReview,
       });
     }
-    if (
-      input.attempt.sourceCoverage === "unbindable" &&
-      state !== "revising"
-    ) {
+    const repair = input.attempt.sourceCoverage === "unbindable" && state !== "revising"
+      ? unreadBoundaryRemedy(unreadStageEnd(lastSourceFailure, " so the application source can be checked, then request a fresh review.",
+        input.humanAuthority.unattended))
+      : null;
+    if (repair !== null) {
       remedies.push({
         op: "repair-source-boundary",
-        action:
-          `${sourceBoundaryRepairStep()} so ` +
-          "the application source can be checked, then request a fresh review.",
+        action: repair,
         requiresHuman: false,
         executableNow: state !== "completed",
       });
@@ -31475,6 +31466,8 @@ export function evaluateGuardRefusal(
     ...(wordingUnit ? { unit: wordingUnit } : {}),
     ...(input.fence ? { fence: input.fence } : {}),
     sourceUnbindable: input.attempt.sourceCoverage === "unbindable",
+    unattended: input.humanAuthority.unattended,
+    unreadNow: leavingOutMends(lastSourceFailure),
     everyUnit: soloUnitMajorRefusal(input) !== null,
   };
   // Request Changes about one Unit's step throws away nothing of the others.

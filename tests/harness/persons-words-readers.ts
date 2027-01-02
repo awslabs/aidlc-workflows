@@ -174,16 +174,27 @@ function shippedFiles(root: string): { program: string[]; options: ts.CompilerOp
   return { program, options: { ...main.options, noEmit: true }, scanned };
 }
 
-// One program per set of files, so the brand's scan reads the checker the words' scan has already filled.
-const programs = new Map<string, { program: ts.Program; scannedNames: Map<string, string> }>();
+// The last program built, so the brand's scan reads the checker the words' scan has already filled. Only the last: with
+// three held at once, a 7 GB macOS runner needed 372 s for the scan that takes 106 s this way.
+let latest: { key: string; program: ts.Program; scannedNames: Map<string, string> } | undefined;
 function pinProgram(options: { root?: string; files?: string[] }): { program: ts.Program; scannedNames: Map<string, string> } {
   const key = JSON.stringify([options.root ?? REPO_ROOT, options.files ?? null]);
-  let built = programs.get(key);
-  if (!built) {
-    built = buildPinProgram(options);
-    programs.set(key, built);
+  if (latest?.key !== key) {
+    latest = undefined;
+    latest = { key, ...buildPinProgram(options) };
   }
-  return built;
+  return latest;
+}
+// Every program here has the same options, so a file is read and parsed once for all of them.
+const parsedFiles = new Map<string, ts.SourceFile | undefined>();
+function pinHost(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, ...rest) => {
+    if (!parsedFiles.has(name)) parsedFiles.set(name, read(name, ...rest));
+    return parsedFiles.get(name);
+  };
+  return host;
 }
 function buildPinProgram(options: { root?: string; files?: string[] }): { program: ts.Program; scannedNames: Map<string, string> } {
   const root = options.root ?? REPO_ROOT;
@@ -199,7 +210,7 @@ function buildPinProgram(options: { root?: string; files?: string[] }): { progra
     ({ program: programFiles, options: compilerOptions, scanned: shipped } = shippedFiles(root));
     scannedNames = new Map([...shipped].map(([file, name]) => [fileKey(file), name]));
   }
-  return { program: ts.createProgram(programFiles, compilerOptions), scannedNames };
+  return { program: ts.createProgram(programFiles, compilerOptions, pinHost(compilerOptions)), scannedNames };
 }
 
 /** The outermost named function `n` sits in, as a place names it (`file#name`). */
@@ -991,7 +1002,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${STORE}#messageIsReply`]: { use: "keeps", why: "the presence shape: a message with words or none (words === null)" },
   [`${STORE}#noReplySince`]: { use: "keeps", why: "the presence shape: a line of settings alone is no reply (words === null)" },
   [`${ORCH}#handOutSettingsLine`]: { use: "keeps", why: "the presence shape: a line of settings alone (words === null) is handed to its setter once" },
-  [UNWRAP]: { use: "keeps", why: "the brand's one way back to text, for the places below that read the message store or the gate-words record", from: [`${TURN}#settleClaudeTurns`, `${LIB}#gateWordsSinceUnitReview`, `${LIB}#personsGateReply`, `${LIB}#requireProtectedResponse`, `${LOG}#answerEnginePlanApproval`, `${ORCH}#takePersonsOwnLine`, `${ORCH}#offerOnTheirWords`, `${STATE}#parkedWords`, `${STATE}#personsWordsFields`, `${STORE}#saidInChat`, `${ORCH}#emit`, `${ORCH}#entryTokens`, `${ORCH}#entryLine`, `${STORE}#saidIsCut`, `${ORCH}#namedMessageWords`, `${ORCH}#withCutRepliesWhole`, `${ORCH}#keptInPartLine`, `${ORCH}#routeNext`, `${SWITCHES}#recordSwitchChange`, `${STORE}#settingAskedIn`, `${STORE}#skipReasonWithTheirWords`, "core/tools/aidlc-utility.ts#handleReclassify", "core/tools/aidlc-utility.ts#typedTheirYes", `${STATE}#handleReject`, `${LOG}#handleAnswer`, `${LIB}#keptRepliesSinceStageStart`, `${LIB}#latestReplyAfter`, `${UNIT_CP}#approveConstructionCheckpoint`, `${LIB}#personsWordsKept`, `${SWARM}#handleAllowChange`, `${STORE}#recordStandingTurnRow`, "core/tools/aidlc-jump.ts#changeAsked", "core/tools/aidlc-unit.ts#leadsWord", `${SWARM}#handleTakeOver`, `${LOG}#handleInstall`, `${LOG}#handleChange`, `${LOG}#questionAnsweredWithCommand`] },
+  [UNWRAP]: { use: "keeps", why: "the brand's one way back to text, for the places below that read the message store or the gate-words record", from: [`${TURN}#settleClaudeTurns`, `${LIB}#gateWordsSinceUnitReview`, `${LIB}#personsGateReply`, `${LIB}#requireProtectedResponse`, `${LOG}#answerEnginePlanApproval`, `${ORCH}#takePersonsOwnLine`, `${ORCH}#offerOnTheirWords`, `${STATE}#parkedWords`, `${STATE}#personsWordsFields`, `${STORE}#saidInChat`, `${ORCH}#emit`, `${ORCH}#entryTokens`, `${ORCH}#entryLine`, `${STORE}#saidIsCut`, `${ORCH}#namedMessageWords`, `${ORCH}#withCutRepliesWhole`, `${ORCH}#keptInPartLine`, `${ORCH}#routeNext`, `${SWITCHES}#recordSwitchChange`, `${STORE}#settingAskedIn`, `${STORE}#skipReasonWithTheirWords`, "core/tools/aidlc-utility.ts#handleReclassify", "core/tools/aidlc-utility.ts#typedTheirYes", `${STATE}#handleReject`, `${LOG}#handleAnswer`, `${LIB}#keptRepliesSinceStageStart`, `${LIB}#latestReplyAfter`, `${UNIT_CP}#approveConstructionCheckpoint`, `${LIB}#personsWordsKept`, `${SWARM}#handleAllowChange`, `${STORE}#recordStandingTurnRow`, "core/tools/aidlc-jump.ts#changeAsked", "core/tools/aidlc-unit.ts#leadsWord", `${SWARM}#handleTakeOver`, `${LOG}#handleInstall`, `${LOG}#handleChange`, `${LOG}#questionAnsweredWithCommand`, `${LOG}#handleReview`] },
   [`${LIB}#keptRepliesSinceStageStart`]: { use: "keeps", why: "the resume re-show: every reply since the stage started that nothing has used yet, a typed message's words and a box's replies, unpaired (R26: the agent pairs them)" },
   [`${LIB}#latestReplyAfter`]: { use: "keeps", why: "the audit writer: the plan override receipt's Person Reply, their latest reply since the offer, with its message" },
   [`${LIB}#protectedResponseFields`]: { use: "keeps", why: "the audit writer: a protected question's decision row, the response's words with every message they came in (Message Ids)" },
@@ -1015,7 +1026,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#hasUnsafeSingleLineCharacter`]: { use: "keeps", why: "the audit writer's guard against a line break in a one-line field", from: [`${UNIT_CP}#rejectConstructionCheckpoint`, `${SWARM_CP}#rejectSwarmCheckpoint`] },
   [`${UNIT_CP}#approveConstructionCheckpoint`]: { use: "keeps", why: "the audit writer: the checkpoint approval's Person Reply" },
   [`${LOG}#answerEnginePlanApproval`]: { use: "keeps", why: "the audit writer: the plan answer's Person Reply" },
-  [`${LOG}#handleReview`]: { use: "keeps", why: "the audit writer: the review request's Person Reply" },
+  [`${LOG}#handleReview`]: { use: "keeps", why: "the audit writer: the review request's Person Reply, the replies no decision has used yet or the words of the message the agent named" },
   [`${LOG}#handleAnswers`]: { use: "keeps", why: "the audit writer: a batch of answers, blank details left out" },
   [`${LOG}#handleAnswer`]: { use: "keeps", why: "the audit writer: an answer's Person Reply, the message named or every unspent reply of this chat an earlier answer did not record" },
   [`${LOG}#questionAnsweredWithCommand`]: { use: "decides", why: "a check command question's answer when the command handed in is not the one asked about: whether that command stands, character for character and as whole words, in the reply the question's answer takes (the agent read that the reply approves it), never what the words mean" },
@@ -1114,8 +1125,9 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${READER}#stripRecommendedDecorator`]: { use: "keeps", why: "a cut of the agent's \"(Recommended)\" mark, given words by the places that compare (each listed)", from: [`${LIB}#isSummaryConfirmationChoice`, `${READER}#exactOptionPick`, `${READER}#isOneOfChoices`, `${READER}#offeredChoiceLabel`, `${READER}#recommendedChoices`, `${STATE}#boxPickOfRequestChanges`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
   // A question box's labels, host structure: the box's own labels the agent gave it, never the person's reply.
   [`${READER}#recommendedChoices`]: { use: "decides", why: "a question box's labels, host structure: which of the labels the box showed carry the agent's \"(Recommended)\" mark, kept as the reply row's Recommended", from: [`${HOOK}#respond`] },
+  "core/tools/aidlc-questions.ts#boxQuestionRecommendations": { use: "decides", why: "a question box's labels, host structure: matches the agent's ordered choice labels to those recorded for the question ID before copying its recommendations", from: [`${HOOK}#respond`] },
   [`${LOG}#questionView`]: { use: "decides", why: "log answers: lists a question row's Recommended, the labels the agent marked, beside its Options; nothing of the reply" },
-  [`${READER}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`] },
+  [`${READER}#optionsList`]: { use: "decides", why: "the one splitter of a choices list: splits a row's Recommended as it splits Options", from: [`${LOG}#questionView`, "core/tools/aidlc-questions.ts#boxQuestionRecommendations"] },
   [`${READER}#isOneOfChoices`]: { use: "decides", why: "a question box's pick, host structure: whether the box offered the protected question's own labels", from: [`${POSTURE}#pickerAsksProtectedQuestion`] },
   [`${POSTURE}#pickerAsksProtectedQuestion`]: { use: "decides", why: "a question box's pick, host structure (DESIGN 2.2 item 6: a box pick stays structure)", from: [`${POSTURE}#recordProtectedHumanResponse`] },
   [`${LIB}#guardRecoveryTextSha256`]: { use: "keeps", why: "the digest of the guard-recovery reply its record keeps (consumeSharedDirectiveAsk writes it)", from: [`${LIB}#consumeSharedDirectiveAsk`, `${TURN}#withdrawGuardRecoveryReply`] },
@@ -1131,6 +1143,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ASK}#pickerReplyToThisQuestion`]: { use: "keeps", why: "Plan Approval: the box's reply to the plan question, picked by the box's structure (which question offers its choices), never by its words", from: [`${ASK}#notePlanApprovalAskReply`] },
   [`${READER}#exactOptionPick`]: { use: "decides", why: "a box's pick matched to the engine's list the box offered (DESIGN 2.2 item 6)", from: [`${LIB}#consumeSharedDirectiveAsk`, `${ASK}#notePlanApprovalAskReply`, `${READER}#protectedQuestionPick`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
   [`${UNIT_CP}#askConstructionCheckpoint`]: { use: "keeps", why: "the audit writer: the replies typed while the review ran become the checkpoint's response" },
+  "core/tools/aidlc-bolt.ts#withOpenPointsLine": { use: "keeps", why: "the presence shape: whether the person's reply to a Unit's question is already in (earlier_reply), so the line on what a plain Approve leaves open is not said after their answer" },
   [`${UNIT_CP}#rejectConstructionCheckpoint`]: { use: "keeps", why: "the audit writer: the checkpoint reject's Feedback and Reason" },
   [`${SWARM_CP}#rejectSwarmCheckpoint`]: { use: "keeps", why: "the audit writer: the batch reject's Feedback and Reason" },
   [`${LIB}#changeRequestWords`]: { use: "keeps", why: "the reject's lines joined as the change to make", from: [`${UNIT_CP}#rejectConstructionCheckpoint`, `${SWARM_CP}#rejectSwarmCheckpoint`] },

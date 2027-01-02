@@ -140,7 +140,9 @@ same thing twice:
   `rename the handler`, `no, split the tests`.
 - An approval with an instruction is both: `looks fine but rename the handler`
   approves, the agent renames it and says so in one line ("Renamed
-  processOrder to handleOrder in 3 files"), and the work carries on.
+  processOrder to handleOrder in 3 files"), and the work carries on. At Plan
+  Approval the agent makes the change first and shows you the changed plan once
+  more before anything is built.
 - An approval that also asks to stop for now approves and parks the workflow:
   `Approve, but let's stop there for today`. `/aidlc --resume` picks it up later.
 - A question gets an answer, and your next reply decides.
@@ -194,6 +196,10 @@ events retain interactive behavior. With it set, every harness withholds the
 authority-bearing `HUMAN_TURN`, so approval and interview gates continue to
 wait. When a person takes over, unset `AIDLC_UNATTENDED` and submit a fresh
 response. Presence-related refusal messages name the flag when it is still set.
+Such a run also does not decide which folder is not your code: where that is the
+only way on (the project's files cannot all be checked, or take too long to
+check, or a change belongs to no Unit), it stops there, says so with the folder
+where it can name one, and waits for you.
 
 ### Approval Gate Flow
 

@@ -103,7 +103,6 @@ import {
   unitLifecycleSnapshot,
   unitMajorConstructionStageSlugs,
   unitSkippedUnits,
-  recordedSourceListingUnderCurrentBoundary,
   unitSourceFingerprint,
   validateUnitName,
   withAuditLock,
@@ -123,7 +122,8 @@ import {
   committedTextSha256,
 } from "./aidlc-lib.ts";
 import { unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
-import { unitSourceStands } from "./aidlc-swarm-source.ts";
+import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
+import { leftOutInTheirWords, unitSourceStands } from "./aidlc-swarm-source.ts";
 import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import type { ApprovalDecider } from "./aidlc-review-brief.ts";
 
@@ -235,7 +235,8 @@ export interface ConstructionCheckpoint {
    *  verdict). The checkpoint says so in one line before the person is asked. */
   review_no_reviewer?: { stages: string[] };
   /** From verify: the one line for each change to this Unit's reviewed work
-   *  its Guard Policy accepted, said before the person is asked. */
+   *  its Guard Policy accepted, said before the person is asked. From ask: the
+   *  line naming the review points a plain Approve leaves open. */
   change_notices?: string[];
   /** The person was asked to approve this Unit since its last checkpoint
    *  decision, so its learnings question, asked first, is behind them. */
@@ -769,6 +770,8 @@ interface Snapshot {
   /** Each source stage's files as an approval of the Unit holds them, however many, with the claim that reads
    *  them as the Unit's whole listing when one does: a path it covers that they lack is one the Unit deleted. */
   approvedFiles: Map<string, { files: WorkspaceSourceListing; claim?: SourceClaimModel }>;
+  /** The source stages no review checks again, so the approval itself holds their files. */
+  unreviewed: string[];
 }
 
 interface ApprovedStageEvidence {
@@ -936,13 +939,13 @@ function approvedWorkChange(
   claimed: { model: SourceClaimModel; sha256: string } | null,
   listing: WorkspaceSourceListing | null,
   asked = false,
+  theirs?: (key: string) => boolean,
 ): AcceptedChange {
   const artifactMoved = recorded.artifact !== artifact;
   const sourceMoved = recorded.source !== source;
   const claim = approvedListingClaim(recorded, claimed);
   const paths = !artifactMoved && sourceMoved && claim !== null && listing !== null
-    ? sourceListingChangedPaths(
-      recordedSourceListingUnderCurrentBoundary(recorded.files!, listing, () => null), restrictSourceListing(listing, claim))
+    ? sourceListingChangedPaths(listingUnderBoundary(recorded.files!, listing, () => null, theirs), restrictSourceListing(listing, claim))
     : [];
   const pair = (artifactValue: string, sourceValue: string | null): string =>
     [artifactMoved ? artifactValue : null, sourceMoved ? sourceValue : null]
@@ -1117,6 +1120,7 @@ function snapshot(
     ? readApprovedEvidence(gate.block) : null);
   const approvedEvidence: Record<string, [string | null, string | null] | [string | null, string, Record<string, string>]> = {};
   const approvedFiles = new Map<string, { files: WorkspaceSourceListing; claim?: SourceClaimModel }>();
+  const unreviewed: string[] = [];
   const verification = onlyLatest(rows.filter((row) =>
     row.event === "CHECKPOINT_VERIFICATION_RECORDED" &&
     auditBlockField(row.block, "Unit") === unit &&
@@ -1431,9 +1435,14 @@ function snapshot(
       // with it show it. No whole listing of that moment is kept without a review,
       // so a folder left out beside its manifest is compared as recorded, NuGet's
       // packages/ apart.
+      if (stage.workspace_requires) unreviewed.push(slug);
       const standing = recorded && recorded.floor === floor && recorded.source !== source && source !== null
         ? approvedListingClaim(recorded, claimed) : null;
-      if (recorded?.files && standing && listing && unitSourceStands(recorded.files, listing, standing, () => null)) {
+      // So does one the person left a folder out of themselves since they gave it.
+      const theirs = recorded?.files && standing && listing ? leftOutInTheirWords(projectDir, {
+        checkpoint: "construction-unit", stage: slug, unit, given: askedEvidence !== null ? asked : gate,
+      }, rows, recorded.files, listing) : undefined;
+      if (recorded?.files && standing && listing && unitSourceStands(recorded.files, listing, standing, () => null, theirs)) {
         source = recorded.source;
         keptFiles = recorded.files;
         keptClaim = standing;
@@ -1445,7 +1454,7 @@ function snapshot(
         (recorded.artifact !== artifact || recorded.source !== source) &&
         acceptsChanges()
       ) {
-        accepted.push(approvedWorkChange(slug, unit, recorded, artifact, source, claimed, listing, askedEvidence !== null));
+        accepted.push(approvedWorkChange(slug, unit, recorded, artifact, source, claimed, listing, askedEvidence !== null, theirs));
         artifact = recorded.artifact;
         source = recorded.source;
         keptFiles = recorded.files;
@@ -1597,6 +1606,7 @@ function snapshot(
     waiverMessage: verification ? auditBlockField(verification.block, "Message Id") : null,
     approvedEvidence: JSON.stringify(approvedEvidence),
     approvedFiles,
+    unreviewed,
     overAllowed: rereview?.unfinished !== undefined && unfinishedMayGoOn && overAllowed(),
     waivedStages: notFinished,
     failedCheck: !verifiedNow && !lifted && ranWith(shared.verificationCommand?.sha256),
@@ -1698,6 +1708,35 @@ export function approvedUnitChanges(
     }
   }
   return { changeControlRead: acceptedChanges.length > 0, acceptedChanges };
+}
+
+/**
+ * The approved Units whose approval alone holds the files of a stage, as no
+ * review checks them again, with those files. Empty where nothing was approved
+ * at a Unit's end, before the evidence is read.
+ */
+export function unitsHeldByApproval(
+  projectDir: string,
+  rows: readonly AuditShardEvent[],
+): { unit: string; stage: string; files: WorkspaceSourceListing }[] {
+  if (!rows.some((row) => row.event === "GATE_APPROVED" && auditBlockField(row.block, "Gate Scope") === "unit-end")) return [];
+  const held: { unit: string; stage: string; files: WorkspaceSourceListing }[] = [];
+  try {
+    const evidence = loadConstructionEvidence(projectDir);
+    if (evidence.dag.state !== "ok") return [];
+    const order = evidence.dag.batches.flat();
+    for (const unit of evidence.dag.units) {
+      const current = snapshot(projectDir, unit, constructionCheckpointKind(evidence.state, unit, order), evidence.state, evidence);
+      if (!current.result.approved) continue;
+      for (const stage of current.unreviewed) {
+        const files = current.approvedFiles.get(stage)?.files;
+        if (files !== undefined) held.push({ unit, stage, files });
+      }
+    }
+  } catch {
+    // Missing, stale or malformed evidence is unfinished work.
+  }
+  return held;
 }
 
 function requireReady(current: Snapshot): void {

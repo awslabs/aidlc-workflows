@@ -3,6 +3,7 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
+import { offerStep } from "./aidlc-source-words.ts";
 import {
   closeSync,
   constants as fsConstants,
@@ -1265,8 +1266,10 @@ export function errorLoggedLine(
   // validation failed. Carry its notice on the failure too: a retry will
   // correctly deduplicate that already-recorded acceptance. Keep the text in
   // `error` for existing consumers and expose it structurally for newer ones.
+  const step = offerStep(message);
   return JSON.stringify({
     error: changeNotices.length > 0 ? `${changeNotices.join("\n")}\n${message}` : message,
+    ...(step === null ? {} : { offer_note: step }),
     ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
     ...(typeof msg !== "string" && msg.agentGuidance ? { agent_guidance: msg.agentGuidance } : {}),
   });

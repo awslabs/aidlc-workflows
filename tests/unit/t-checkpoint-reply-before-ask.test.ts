@@ -29,7 +29,7 @@ import {
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
-  readAuditShardEvents, readProtectedResponse, reviewArtifactFingerprint,
+  pendingPersonLines, readAuditShardEvents, readProtectedResponse, reviewArtifactFingerprint,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -166,9 +166,11 @@ function requestReview(p: string): string {
   return String(requested.json?.reviewFile);
 }
 
-function reviewLands(p: string, file: string): void {
+function reviewLands(p: string, file: string, minor?: string): void {
   mkdirSync(dirname(join(p, file)), { recursive: true });
-  writeFileSync(join(p, file), `**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
+  writeFileSync(join(p, file), `**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\n${minor === undefined
+    ? "No blocking findings."
+    : `**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n| Minor | src/alpha.ts | ${minor} | Rename it. |`}\n`);
   const recorded = tool(p, "log", [...REVIEW, "--verdict", "READY"]);
   expect(recorded.status, recorded.out).toBe(0);
 }
@@ -181,17 +183,28 @@ function latestMessageId(p: string): string {
   return turn ? auditBlockField(turn.block, "Message Id") ?? "" : "";
 }
 
-function checkpoint(p: string, action: string, extra: string[] = [], session = SESSION) {
-  return tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", action, "--session", session, ...extra]);
+function checkpoint(p: string, action: string, extra: string[] = [], session = SESSION, env = agentEnv()) {
+  return tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", action, "--session", session, ...extra], env);
 }
 
-function verifyAndAsk(p: string, file: string) {
-  reviewLands(p, file);
+function verifyAndAsk(p: string, file: string, minor?: string, env = agentEnv()) {
+  reviewLands(p, file, minor);
   const verified = checkpoint(p, "verify");
   expect(verified.json?.verified, verified.out).toBe(true);
-  const asked = checkpoint(p, "ask");
+  const asked = checkpoint(p, "ask", [], SESSION, env);
   expect(asked.status, asked.out).toBe(0);
   return asked.json ?? {};
+}
+
+// What Claude Code shows of the chat's kept lines when the agent's turn ends.
+function turnEnds(p: string, entrypoint: string): string {
+  const env: NodeJS.ProcessEnv = { ...agentEnv(), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p, CLAUDE_CODE_ENTRYPOINT: entrypoint };
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "continue-workflow"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p, env,
+    input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: true, session_id: SESSION, cwd: p }),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  return result.stdout.trim();
 }
 
 // The learnings question a gated Unit checkpoint asks first in classic and
@@ -260,6 +273,41 @@ describe("t-checkpoint-reply-before-ask: the person answers before the Unit's qu
       expect(questionsAsked(p)).toHaveLength(1);
     }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
   }
+
+  // "If you just approve, ..." is for a question still to be answered, so with
+  // their approval in, no line comes and none is said after it: from Claude
+  // Code's terminal, where one is kept for a question their words may leave open,
+  // and from anywhere else. The same review with nothing typed while it ran gives
+  // the line.
+  test("a point the review leaves open is not put to a person whose approval is already in", () => {
+    for (const entrypoint of ["cli", "sdk-ts"]) {
+      const p = fixture("off");
+      const file = requestReview(p);
+      says(p, "approve it as it is");
+      const asked = verifyAndAsk(p, file, "The name says too little.", { ...agentEnv(), CLAUDE_CODE_ENTRYPOINT: entrypoint });
+      expect(asked.earlier_reply, entrypoint).toBe("approve it as it is");
+      expect(asked, entrypoint).not.toHaveProperty("change_notices");
+      expect(pendingPersonLines(p, SESSION).lines, entrypoint).toHaveLength(entrypoint === "cli" ? 1 : 0);
+      const approved = checkpoint(p, "approve", ["--user-input", "Approve"]);
+      expect(approved.status, `${entrypoint} ${approved.out}`).toBe(0);
+      expect(turnEnds(p, entrypoint), entrypoint).toBe("");
+      expect(pendingPersonLines(p, SESSION).lines, entrypoint).toEqual([]);
+    }
+    const waiting = fixture("off");
+    expect(verifyAndAsk(waiting, requestReview(waiting), "The name says too little.").change_notices).toEqual([
+      expect.stringMatching(/^The review left one point open: R-01 \(The name says too little\)\. /),
+    ]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("words that answer nothing, and the question then asked in plain text: Claude Code's terminal shows the line once as the turn ends", () => {
+    const p = fixture("off");
+    const file = requestReview(p);
+    says(p, "what is the reviewer checking?");
+    const asked = verifyAndAsk(p, file, "The name says too little.", { ...agentEnv(), CLAUDE_CODE_ENTRYPOINT: "cli" });
+    expect(asked.earlier_reply).toBe("what is the reviewer checking?");
+    expect(turnEnds(p, "cli")).toContain("The review left one point open: R-01 (The name says too little). ");
+    expect(turnEnds(p, "cli")).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // In classic and enterprise the learnings question comes first. Its reply
   // is its own; the words typed while the review ran still answer the Unit.

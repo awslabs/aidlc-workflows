@@ -17,8 +17,9 @@ import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import {
   acceptsSyncUploadLinks,
   hardLinkRefusal,
-  knownActiveSpace,
   linksSteadyWhileReading,
+  namedKnownSpace,
+  SPACE_NAME_REGEX,
 } from "./aidlc-runtime-paths.ts";
 
 export const ENGINE_DIR = ".aidlc-engine";
@@ -34,7 +35,8 @@ const LEGACY_ACTIVE_DIRECTIVE_TRANSACTION_FILE = ".aidlc-active-directive.json.t
 //   - `aidlc/spaces/<space>/intents/active-intent`    → that space's active intent
 //
 // Resolution precedence (vision §5):
-//   space:  explicit arg > active-space pointer > "default" (NEVER errors).
+//   space:  explicit arg > active-space pointer > "default" (NEVER errors);
+//           a reading of the work here goes by spaceHoldingTheWork instead.
 //   intent: explicit arg > active-intent pointer > lone-intent > null.
 //
 // NULL RESOLUTION (P9 end state — no flat root). When NO intent record resolves
@@ -86,26 +88,52 @@ export function withWorkPinned<T>(work: { space: string; intent: string } | null
 // "default". NEVER throws: the default space is always valid even when
 // nothing is on disk yet (the resolver tolerates an absent space dir).
 export function activeSpace(projectDir: string): string {
-  const pinned = pinnedWork();
-  if (pinned !== null) return pinned.space;
-  const ptr = join(workspaceRoot(projectDir), ACTIVE_SPACE_POINTER);
+  return pinnedWork()?.space ?? namedActiveSpace(projectDir) ?? DEFAULT_SPACE;
+}
+
+// The space the work here is read in: the one a cursor names, else "default",
+// except in a clone nobody chose a space in (it carries no cursor) whose default
+// space holds no record and whose work is all in one other space: that space.
+// With work in several it picks none. The first chat writes it as the cursor
+// (ensureActiveSpaceCursor), so activeSpace then says the same.
+export function spaceHoldingTheWork(projectDir: string): string {
+  const named = pinnedWork()?.space ?? namedActiveSpace(projectDir);
+  if (named !== null) return named;
+  if (listIntentDirs(projectDir, DEFAULT_SPACE).length > 0) return DEFAULT_SPACE;
+  return soleSpaceWithRecords(projectDir) ?? DEFAULT_SPACE;
+}
+
+function soleSpaceWithRecords(projectDir: string): string | null {
+  const root = join(workspaceRoot(projectDir), "spaces");
+  let entries: string[];
   try {
-    return knownActiveSpace(workspaceRoot(projectDir), readFileSync(ptr, "utf-8"));
+    entries = readdirSync(root);
   } catch {
-    // no cursor → the main checkout's, for a git worktree; else default
+    return null;
   }
-  const main = mainCheckoutOfWorktree(projectDir);
-  if (main !== null) {
+  const holders = entries.filter((name) =>
+    name !== DEFAULT_SPACE && SPACE_NAME_REGEX.test(name) &&
+    lstatSync(join(root, name), { throwIfNoEntry: false })?.isDirectory() === true &&
+    listIntentDirs(projectDir, name).length > 0,
+  );
+  return holders.length === 1 ? holders[0] : null;
+}
+
+export function namedActiveSpace(projectDir: string): string | null {
+  const namespace = workspaceRoot(projectDir);
+  let cursor: string;
+  try {
+    cursor = readFileSync(join(namespace, ACTIVE_SPACE_POINTER), "utf-8");
+  } catch {
+    const main = mainCheckoutOfWorktree(projectDir);
+    if (main === null) return null;
     try {
-      return knownActiveSpace(
-        workspaceRoot(projectDir),
-        readFileSync(join(workspaceRoot(main), ACTIVE_SPACE_POINTER), "utf-8"),
-      );
+      cursor = readFileSync(join(workspaceRoot(main), ACTIVE_SPACE_POINTER), "utf-8");
     } catch {
-      // the main checkout has no cursor either
+      return null;
     }
   }
-  return DEFAULT_SPACE;
+  return namedKnownSpace(namespace, cursor);
 }
 
 // The main checkout of a linked git worktree (`git worktree add`, a host's
@@ -317,6 +345,12 @@ export const STOP_HOOK_PROBE_ENV = "AIDLC_STOP_HOOK_PROBE";
 // and reads only the directive off stdout.
 export const ROUTE_CHECK_ENV = "AIDLC_ROUTE_CHECK";
 
+export const READ_ONLY_COMMAND_ENV = "AIDLC_READ_ONLY_COMMAND";
+
+export function isReadOnlyCommand(): boolean {
+  return process.env[READ_ONLY_COMMAND_ENV] === "1";
+}
+
 // The env marker on the `next` a prompt hook runs ahead of the agent (Kiro
 // CLI's verb-intercept). Not an observer: its step is real, but the hook hands
 // it to the chat only when it fits the hook's reply, so a line on it is not
@@ -474,7 +508,7 @@ export function auditLockIdentity(projectDir: string, intent?: string, space?: s
   if (intent === undefined) {
     return `${canonicalProjectDir}\x00${WORKSPACE_LOCK_SENTINEL}`;
   }
-  const sp = space ?? activeSpace(projectDir);
+  const sp = space ?? spaceHoldingTheWork(projectDir);
   return `${canonicalProjectDir}\x00${sp}\x00${intent}`;
 }
 

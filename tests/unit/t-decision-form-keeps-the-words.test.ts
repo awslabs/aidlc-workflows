@@ -26,8 +26,8 @@ const FORMS = [
   {
     where: "the protocol's non-gate question",
     file: "aidlc-common/protocols/stage-protocol.md",
-    form: /engine log decision --stage <slug> (--decision \S*<summary>\S* --options \S*<A,B,C>\S*)`/,
-    fill: (flags: string) => flags.replace("<summary>", QUESTION).replace("<A,B,C>", CHOICES),
+    form: /engine log decision --stage <slug> (--decision \S*<exact question text>\S* --options \S*<A,B,C>\S*)`/,
+    fill: (flags: string) => flags.replace("<exact question text>", QUESTION).replace("<A,B,C>", CHOICES),
   },
   {
     where: "the skill's question shown before it was recorded",

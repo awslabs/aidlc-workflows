@@ -110,7 +110,13 @@ describe("a read through a variable while the plan waits", () => {
   test("S3: a read whose program is itself a variable still waits", async () => {
     const state = build("S3");
     const verdict = await SHAPES[0].call(state.proj, state.session, { tool: "Bash", command: `c=cat; $c ${record(state)}/aidlc-state.md` });
-    expect(verdict.code).toBe(2);
+    // It is told how a read gets through, and nothing of a command of AI-DLC's,
+    // since none stands on the line.
+    expect(verdict).toEqual({
+      code: 2,
+      said: "This shell command could not be read, so AI-DLC cannot tell whether it writes files. " +
+        "A read written out, naming each file (for example `cat src/app.ts`), runs while the plan waits.",
+    });
   });
 
   test("S1: before the plan is asked, a read through a variable waits with every command whose writes cannot be seen", async () => {

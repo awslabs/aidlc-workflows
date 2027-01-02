@@ -391,7 +391,8 @@ Bare `/aidlc intent` lists the in-flight and completed intents in the active
 space; add `--json` for structured output (every row, archived included) and
 `--all` to show archived intents in the human listing. `/aidlc intent <name>`
 switches the per-user active-intent cursor to an existing intent by unambiguous
-slug or full record-dir name. It never creates an intent or advances a workflow.
+slug or full record-dir name. An intent that only one other space has is found
+there, and the switch takes you to that space. It never creates an intent or advances a workflow.
 A name typed alone after `/aidlc` (`/aidlc auth`) selects that intent the same
 way when it is exactly one intent's name here, and the switch line names the
 intent you were on and the command that goes back.
@@ -628,7 +629,7 @@ switching examples, and what is committed.
 
 ### `/aidlc knowledge <verb>` — Index and read your own documents
 
-Put your documents (PDFs, Word and Excel files, HTML pages, Markdown, plain text, CSV) under
+Put your documents (PDFs, Word, Excel and PowerPoint files, HTML pages, Markdown, plain text, CSV) under
 `aidlc/spaces/<space>/knowledge/documents/`, organised however you like, then index
 them so agents can cite them instead of guessing.
 
@@ -672,13 +673,14 @@ document). Scoping to an intent that has finished is refused unless you add
 `--allow-inactive`, which exists for back-filling evidence onto a closed record.
 
 **Text extraction**: Markdown, plain text and CSV are read as they are, and Word
-(`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
-install: a Word file's paragraphs and tables, with its footnotes and endnotes after
-them (`[^1]` marks where each belongs), and every sheet of a workbook as a
+(`.docx`), Excel (`.xlsx`) and PowerPoint (`.pptx`) files are read by AI-DLC itself,
+with nothing to install: a Word file's paragraphs and tables, with its footnotes and
+endnotes after them (`[^1]` marks where each belongs), every sheet of a workbook as a
 table, with each formula's last saved result (a date cell as `2026-12-25`, with its
 time where the cell shows one, and other numbers as the file stores them, so 15% is
-`0.15`; images, charts, comments, headers and a cell past column XFD, Excel's last
-column, are not read). HTML pages (`.html`,
+`0.15`), and every slide of a deck in order, hidden ones too, with its text, tables and
+speaker notes (images, charts, SmartArt, comments, headers, footers and a cell past
+column XFD, Excel's last column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a
@@ -686,10 +688,10 @@ page's markup instead (a UI mockup), add a copy of it saved with a `.txt` name. 
 its own extractor for any type, and a configured one wins. PDF gets a default
 extractor (`pdftotext`) if none is configured; any other type is catalogued and
 citable as `unsupported_type`; after configuring an extractor, run `sync` to retry
-unchanged rows of that detected type. A Word or Excel file AI-DLC cannot open (one
-that is password-protected, damaged, or in the older `.doc` or `.xls` format saved
-under the new name) is catalogued as `extraction_failed` with the reason. A Word or
-Excel file or an HTML page added before AI-DLC read them gets its text on the next
+unchanged rows of that detected type. A Word, Excel or PowerPoint file AI-DLC
+cannot open (one that is password-protected, damaged, or in the older `.doc`, `.xls`
+or `.ppt` format saved under the new name) is catalogued as `extraction_failed` with the reason. A Word,
+Excel or PowerPoint file or an HTML page added before AI-DLC read them gets its text on the next
 `sync` (up to 20 a run, see Batch limits). If a CONFIGURED extractor is not installed the
 document is catalogued as `extractor_unavailable` — visible in `list`, and fixed by
 installing the tool and running `/aidlc knowledge sync`. Re-running `onboard` on the
@@ -698,7 +700,7 @@ re-probes rows in this state. Nothing is silently skipped.
 
 **Extraction is capped**: 50 pages for PDF with the default extractor
 (`pdftotext -l 50`, then a check for a page 51) and 200,000
-characters of extractor output (a Word, Excel or HTML file's text too). Past a cap the text is cut and the row records
+characters of extractor output (a Word, Excel, PowerPoint or HTML file's text too). Past a cap the text is cut and the row records
 `truncated` — `show` prints a `truncated  yes` line above the content (`after
 page 50` when the page cap cut it) and the `--json` payload carries the flag
 inside `extraction`, with `pages_kept` for a page cut. Treat a truncated
@@ -707,7 +709,7 @@ conclusion from one.
 
 Each extractor probe has a five-minute backstop; extraction has fifteen minutes
 per document. A configured extractor's `timeoutMs` overrides the extraction
-budget. AI-DLC's own Word, Excel and PDF readers run as their own process under
+budget. AI-DLC's own Word, Excel, PowerPoint and PDF readers run as their own process under
 that budget, so a file one of them is slow on does not hold `onboard` or `sync`:
 it is recorded and the run goes on to the next document. An extraction timeout
 records `extraction_failed`; it does not establish
@@ -773,6 +775,7 @@ When Construction went on by itself over points a Unit's last review left open
 (**Continue automatically**), **Points open:** lists them, a row for each stage of
 a Unit, with what each point says and where its review is. A row goes when a
 review has seen the fix, or when you approve the work of that Unit yourself.
+Until then the row also says if a document was changed since that review.
 
 Under `Unit Ownership: team`, it appends a clearly labeled **Team Construction
 Snapshot** with the same board unscoped main renders: Unit Progress, locally
@@ -1738,7 +1741,7 @@ Doctor checks the folder it runs in. When that folder is not set up and sits in 
 | Claude managed hook policy | On the Claude harness only, uses the existing managed-settings resolver (`AIDLC_MANAGED_SETTINGS_PATH`, current and legacy Windows paths, macOS, Linux/WSL) plus alphabetical `managed-settings.d/` fragments and fails when effective `allowManagedHooksOnly` is `true` |
 | Your replies are not being recorded | When stage/gate events exist but the audit has no `HUMAN_TURN`, warns that the person's replies are not being recorded (so the next approval will be refused), with the harness's own hook step as the fix |
 | Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. On GitHub Copilot, the times AI-DLC worked out a step and could not pass it to the agent (for example because working out the step took longer than GitHub Copilot will wait, or because the chat moved on first) are counted apart, in their own row (`Steps not passed to the agent`). It says how many times in the last day (and in all, when that is more), when the latest was, what can cause it, and what to do; it is a warning while the latest is under a day old and a passing row after that. Only a `[degraded]` drop (a half-applied plugin compose) fails |
-| Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and gives the repair text: add the offending path to the exclude list in `.aidlc-source-paths.json`, declare real source under an excluded directory in its paths list, or remove the broken symlink, then run `next`. Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort, only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
+| Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and what to do: for a folder, file or link that is not your code, ask the assistant in chat to leave it out, which is also what it says, with none named, where no one folder or file stands out as the large one; where leaving it out would mend nothing (the list in `.aidlc-source-paths.json` itself is wrong, or its paths list names the path), the repair text for that file. A run nobody attends (`AIDLC_UNATTENDED=1`) reads in place of both whose it is to say, except where the list itself is wrong or the reason is neither a size, a file that cannot be read nor a link in a circle: `Only the person can say whether data/cache is not their code.`, or, where no one path can be named, `Only the person can say what in this project is not their code.` Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort (for a run nobody attends only beside that repair text), only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
 | Current step out of date | Only while it lasts: the step the assistant was working from went out of date (the chat was compacted, or the workflow state changed after the step was issued). Says when and why, and, when known, which state lines changed and which AI-DLC command wrote them; the fix is `next` as its own command, which hands the current step out again and keeps an approval that still matches (warning - never fails) |
 | State drift | the active intent's `aidlc-state.md` matches the last `WORKFLOW_COMPLETED` in the audit |
 | Pending approval | When the current stage has waited at an organic approval gate for more than 24 hours, identifies it as waiting for a human rather than stuck and points to `/aidlc --status` (advisory - never fails) |
@@ -2944,6 +2947,14 @@ keeps it; it is not passed beside `--details` or `--details-file`.
 
 `log answer --basis '<what each choice rests on>'` keeps the document and line, code, or earlier answer behind a choice the agent proposed (or `assumption`) on the record. It is context for the person reading the record; nothing is refused for lacking it, and it cannot be given with `--checkpoint`. Text holding one of those characters goes in a file the same way, with `--basis-file`.
 
+`log decision --recommended-options <positions>` names the choices the agent
+recommends by their positions in the choices it passes, counting from 1 (`1`,
+or `1,3` for the first and third), and the record keeps those choices in any
+language. Positions in another shape, a position no choice holds, or the flag
+on a checkpoint question are refused before anything is recorded. Without the
+flag, a choice whose label ends in "(Recommended)" is kept. Either way that
+mark is cut from the kept label.
+
 A plain `log answer` needs a reply of the person's in this chat that no
 decision has used yet, sent before or after the question was logged: which
 question it answers is the agent's reading. For a question with choices,
@@ -3344,6 +3355,11 @@ had before this work started. To put it back, run `git checkout HEAD -- README.m
 So is `check_offer`, when a stage's review passes are spent and its reviewed work
 changed after the last review: "Do you want me to have the new approach checked
 before you decide?"
+When a review of the Unit left points open, one line names them and says what a
+plain Approve leaves open, as at a stage's approval. `ask` returns it in
+`change_notices`, said just before the question; in Claude Code's terminal the
+question box shows it under the question instead, or a hook shows it above the
+box when it does not fit there.
 
 Wait for the human's **Approve** / **Request Changes** reply to this checkpoint
 question, in that chat or a new one: with no question of its own, a new chat's
@@ -3474,6 +3490,27 @@ batch's prepare and stage completion keep the change, each recorded as
 Unit being built names in its plan (that change goes through the Unit's own
 checkpoint). Under a strict Guard Policy the team holds in memory it changes
 nothing and says in one line where that is set.
+
+### `aidlc engine source leave-out` and `keep` - what counts as the person's code
+
+```bash
+aidlc engine source leave-out <folder or file> --message <id>
+aidlc engine source keep <folder or file> --message <id>
+```
+
+When the person says that a folder or a file is not their code, or that they want
+one checked again, the assistant runs this with the message they said it in. It
+proves the message, writes or takes out that one entry under `exclude` in
+`.aidlc-source-paths.json` (the project root's, or a recorded repo's or checkout's
+own), leaves everything else in the file as it stands, and prints one line for
+them. It takes one path at a time, in quotes where the path holds a space. Where the
+line asks them something, what the assistant runs on a yes comes in a field of its own,
+`offer_note`. It commits nothing, and it never writes an entry of the `paths` list, which
+wins over `exclude`. Where a plan is approved, or a Unit is approved where no review
+checks its stage again, leaving a folder out also records one `CHANGE_ACCEPTED` row for
+that approval with the message, so the folder's files are no change to what they
+approved. A list AI-DLC cannot use is left as it is, and
+the line says what is wrong in it.
 
 ### `aidlc engine swarm take-over` - build in this chat the Units another chat started
 
@@ -4107,7 +4144,9 @@ most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built
 on another plugin, or two bases named), or that needs AI-DLC in a version
 range this project is outside (a `core@<range>` dependency, such as
-`core@>=2.11.4`, checked against the AI-DLC version the project runs), is
+`core@>=2.11.4`, checked against the AI-DLC version the project runs), or
+whose new version no longer has a stage that unfinished work still has ahead
+(the update composes once that work is finished or archived), is
 held: sync says why once, in one line
 after the complete line (a sync a session start runs keeps that line for the
 next step the agent speaks from in that chat), composes every other plugin and exits 0, and `--json`
