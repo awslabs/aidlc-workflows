@@ -24214,8 +24214,10 @@ function unitMajorReopen(
       };
     }
     const onItsStep = named === inFlight && liveStage === targetSlug;
-    const reopens = onItsStep && flags.change === true &&
-      unitStepOwesOnlyRecords(projectDir, scope, stateContent, walk, targetSlug, named);
+    // Waiting on its summary, the Unit has done the step's work: routed there,
+    // the person's change only meets the same question again.
+    const reopens = onItsStep && flags.change === true && (step.kind === "summary" ||
+      unitStepOwesOnlyRecords(projectDir, scope, stateContent, walk, targetSlug, named));
     const picksUp = onItsStep && flags.change === true && !reopens && unitPausedOnStep(step, targetSlug, named);
     if (onItsStep && !reopens && !picksUp) return "route";
     // A Unit set aside on the target is picked up where it stopped.

@@ -8,6 +8,7 @@
 // person's words as the change: beta keeps its reviewed, finished design. The
 // two choices and their labels stay. The Unit still working on the step, a
 // stage-by-stage walk and a refusal that names no Unit keep their remedies.
+// A step that waits on its summary is sent back the same way.
 //
 // Driven through the shipped tools and the shipped review-freeze hook with a
 // real write payload; the review and completion rows are written the way
@@ -44,10 +45,12 @@ const PLAIN = "Tell me what should change in Functional Design for alpha, and I'
 const EVERY_UNIT = "This also throws away every Unit's finished Functional Design work";
 const UNIT_CHANGE = "next --stage functional-design --unit alpha --change";
 const STAGE_REJECT = "report --stage functional-design --result rejected";
-// The person's chat: their turns are recorded, and human presence holds.
+// The person's chat: their turns are recorded, and human presence and the
+// summary check hold.
 const PERSON = {
   AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000001156",
   AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0",
+  AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "0",
   AIDLC_UNATTENDED: "0",
 };
 
@@ -228,6 +231,16 @@ function refusedAsk(p: string, unit = "alpha"): Directive {
   return ask;
 }
 
+// A later round of answers after the confirmed summary: under `## Q2`, its
+// summary waiting for a new confirmation, or under a heading of its own, which
+// the summary check cannot read.
+function laterRound(p: string, unit: string, heading: "## Q2" | "## Follow-up", slug = "functional-design"): void {
+  const questions = join(seededRecordDir(p), "construction", unit, slug, `${slug}-questions.md`);
+  const confirmed = readFileSync(questions, "utf-8");
+  const summary = heading === "## Q2" ? confirmed.replace("[Answer]: Looks correct", "[Answer]:") : confirmed;
+  writeFileSync(questions, `${summary}\n${heading}\n\n- Show when it was last changed.\n`);
+}
+
 const ops = (directive: Directive) => (directive.remedies ?? []).map((remedy) => remedy.op);
 const requestChanges = (remedies: Remedy[] | undefined): Remedy => {
   const found = (remedies ?? []).find((remedy) => remedy.op === "request-changes");
@@ -287,7 +300,12 @@ function carryOut(p: string, message: string): void {
   }
   const printed = next(p, argv.slice(1)) as Directive & { message?: string };
   expect(printed.kind, JSON.stringify(printed)).toBe("print");
-  const steps = String(printed.message).split("then tell the person")[0];
+  runPrinted(p, String(printed.message));
+}
+
+// The commands a print names before the line it has the agent tell the person.
+function runPrinted(p: string, message: string): void {
+  const steps = message.split("then tell the person")[0];
   for (const [, name, rest] of steps.matchAll(/`[^`]*aidlc-(\w+)\.ts ([^`]+)`/g)) {
     const ran = tool(p, name, [...rest.matchAll(/'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2]));
     expect(ran.status, ran.out).toBe(0);
@@ -310,7 +328,7 @@ function expectAlphaOnlySentBack(p: string): void {
   // Their words reach the record whole; the window joins their turns.
   expect(auditBlockField(rejected[0].block, "Feedback")).toContain(WORDS);
   expect(write(p, designFile(p, "alpha")).code).toBe(0);
-  expect(next(p)).toMatchObject({ stage: "functional-design", unit: "alpha" });
+  expect(next(p)).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "alpha" });
 }
 
 describe("Request Changes about one Unit sends back that Unit's step only", () => {
@@ -387,6 +405,80 @@ describe("Request Changes about one Unit sends back that Unit's step only", () =
     const ask = refusedAsk(p);
     expect(ops(ask)).toEqual(["request-changes"]);
     expectUnitScoped(requestChanges(ask.remedies));
+  });
+});
+
+// The change step is the one way on the question offers here: answered with the
+// same question, it leaves the person no way on.
+describe("Request Changes on a Unit's step that waits on its summary reopens the step", () => {
+  test("a later round under Q2, not confirmed yet: alpha's step comes back with the person's words", () => {
+    const p = fixture();
+    cover(p, "alpha", ["functional-design"]);
+    laterRound(p, "alpha", "## Q2");
+    const ask = next(p);
+    expect(ask).toMatchObject({ kind: "ask", ask_type: "guard-recovery", unit: "alpha", question: QUESTION });
+    expect(ops(ask)).toEqual(["request-changes"]);
+    expectUnitScoped(requestChanges(ask.remedies));
+    personSays(p, `Request Changes: ${WORDS}`);
+    carryOut(p, requestChanges(ask.remedies).action);
+    const rejected = readAuditShardEvents(p).filter((row) => row.event === "GATE_REJECTED");
+    expect(rejected.map((row) => auditBlockField(row.block, "Unit"))).toEqual(["alpha"]);
+    expect(auditBlockField(rejected[0].block, "Feedback")).toContain(WORDS);
+    expect(next(p)).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "alpha" });
+  });
+
+  test("a later round under a heading of its own: the same, and beta keeps its reviewed, finished design", () => {
+    const p = fixture();
+    cover(p, "alpha", ["functional-design"]);
+    cover(p, "beta", ["functional-design"]);
+    laterRound(p, "alpha", "## Follow-up");
+    const ask = next(p);
+    expect(ask).toMatchObject({ kind: "ask", ask_type: "guard-recovery", unit: "alpha", question: QUESTION });
+    expect(ops(ask)).toEqual(["request-changes"]);
+    // The review freeze holds alpha's design until the step is reopened.
+    expect(write(p, designFile(p, "alpha")).code).toBe(2);
+    personSays(p, `Request Changes: ${WORDS}`);
+    carryOut(p, requestChanges(ask.remedies).action);
+    expectAlphaOnlySentBack(p);
+  });
+
+  test("reported as the person's rejection for alpha: the same, not a change in work alpha is no longer doing", () => {
+    const p = fixture();
+    cover(p, "alpha", ["functional-design"]);
+    cover(p, "beta", ["functional-design"]);
+    laterRound(p, "alpha", "## Q2");
+    personSays(p, `Request Changes: ${WORDS}`);
+    const reported = tool(p, "orchestrate", [
+      "report", "--stage", "functional-design", "--unit", "alpha", "--result", "rejected",
+      "--user-input", "Request Changes", "--reason", WORDS,
+    ]);
+    expect(reported.status, reported.out).toBe(0);
+    const { message } = JSON.parse(reported.stdout) as { message: string };
+    expect(message).toContain("reopen --target functional-design");
+    runPrinted(p, message);
+    expectAlphaOnlySentBack(p);
+  });
+
+  test("on a later design step, that step comes back and the finished one before it stays", () => {
+    const p = fixture();
+    cover(p, "alpha", ["functional-design", "nfr-requirements"]);
+    laterRound(p, "alpha", "## Q2", "nfr-requirements");
+    personSays(p, `change alpha's NFR requirements: ${WORDS}`);
+    carryOut(p, "`aidlc-orchestrate.ts next --stage nfr-requirements --unit alpha --change`");
+    expect(next(p)).toMatchObject({ kind: "run-stage", stage: "nfr-requirements", unit: "alpha" });
+    expect(unitCompletedReceipts(p, "nfr-requirements").has("alpha")).toBe(false);
+    expect(unitCompletedReceipts(p, "functional-design").has("alpha")).toBe(true);
+    const state = readFileSync(seededStateFile(p), "utf-8");
+    expect(freshReviewReceipts(p, state, findStageBySlug("functional-design")!).unitVerdicts.get("alpha")).toBe("READY");
+  });
+
+  test("a Unit in the middle of its step is not sent back: the change is made in that work", () => {
+    const p = fixture();
+    const started = tool(p, "state", ["unit", "start", "--stage", "functional-design", "--unit", "alpha"]);
+    expect(started.status, started.out).toBe(0);
+    expect(next(p, ["--stage", "functional-design", "--unit", "alpha", "--change"]))
+      .toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "alpha" });
+    expect(readAuditShardEvents(p).some((row) => row.event === "GATE_REJECTED")).toBe(false);
   });
 });
 
