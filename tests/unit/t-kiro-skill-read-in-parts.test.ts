@@ -235,7 +235,7 @@ describe("t-kiro-skill-read-in-parts: the generated preflight tells a Kiro helpe
     const agents = join(REPO, root, ".kiro", "agents");
     test(`${tool}: every delegated agent file carries the clause after the preflight marker`, () => {
       const files = readdirSync(agents).filter((name) => /^aidlc-.*-agent\.md$/.test(name));
-      expect(files.length).toBe(14);
+      expect(files.length).toBe(15);
       for (const name of files) {
         const file = join(agents, name);
         const text = readFileSync(file, "utf-8");

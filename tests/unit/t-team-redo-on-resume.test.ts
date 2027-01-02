@@ -234,7 +234,7 @@ describe("a Redo on re-entry for the Unit a team main is walking", () => {
       expect(back.artifact_reuse, `${message}\n${JSON.stringify(back)}`).toEqual({ decision: "redo", unit: "alpha" });
       expect(redoAnswers(proj)).toEqual(["nfr-design/alpha Redo on re-entry"]);
       expect(commands(message), message).toEqual([
-        "aidlc-jump.ts reopen --target nfr-design --stages nfr-design,infrastructure-design,code-generation --units alpha --via redo --scope feature",
+        "aidlc-jump.ts reopen --target nfr-design --stages nfr-design,infrastructure-design,code-generation,code-review --units alpha --via redo --scope feature",
       ]);
       expect(message).toContain('tell the person in one line: "Redoing NFR Design for unit alpha from the start."');
       // alpha's finished steps are kept, and beta has nothing redone.
@@ -259,7 +259,7 @@ describe("a Redo on re-entry for the Unit a team main is walking", () => {
       expect(redoAnswers(proj)).toEqual(["functional-design/alpha Redo on re-entry"]);
       expect(commands(message), message).toEqual([
         "aidlc-jump.ts reopen --target functional-design " +
-          "--stages functional-design,nfr-requirements,nfr-design,infrastructure-design,code-generation --units alpha --via redo --scope feature",
+          "--stages functional-design,nfr-requirements,nfr-design,infrastructure-design,code-generation,code-review --units alpha --via redo --scope feature",
       ]);
       expect(readAuditShardEvents(proj).filter((row) => row.event === "STAGE_JUMPED")).toEqual([]);
     });
@@ -285,7 +285,7 @@ describe("a Redo on re-entry for the Unit a team main is walking", () => {
     expect(redoAnswers(proj)).toEqual(["nfr-requirements/alpha Redo on re-entry"]);
     expect(commands(message), message).toEqual([
       "aidlc-jump.ts reopen --target nfr-requirements " +
-        "--stages nfr-requirements,nfr-design,infrastructure-design,code-generation --units alpha --via redo --scope feature",
+        "--stages nfr-requirements,nfr-design,infrastructure-design,code-generation,code-review --units alpha --via redo --scope feature",
     ]);
   });
 

@@ -258,6 +258,10 @@ describe("t238 build-binaries release builder", () => {
     expect(existsSync(native.artifact)).toBe(true);
     expect(dirname(native.artifact)).toBe(join(outDir, "native"));
     expect(native.bytes).toBeGreaterThan(10 * 1024 * 1024);
+    // Each lazily imported part is a chunk of its own, so a start parses only
+    // the parts its command needs. Unsplit, the binary holds no chunk at all.
+    const chunks = readFileSync(native.artifact, "latin1").match(/root\/aidlc-[a-z0-9]{8}\.js/g) ?? [];
+    expect(new Set(chunks).size).toBeGreaterThan(20);
     for (const harness of [
       "claude",
       "codex",

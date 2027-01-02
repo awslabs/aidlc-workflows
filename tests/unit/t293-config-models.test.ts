@@ -398,9 +398,9 @@ describe("t293 model policy resolution", () => {
     ];
     for (const [harness, dir] of roots) {
       const tiers = readAgentTiers(join(DIST, harness, dir));
-      expect(Object.keys(tiers)).toHaveLength(14);
+      expect(Object.keys(tiers)).toHaveLength(15);
       expect(Object.values(tiers).filter((tier) => tier === "judgment")).toHaveLength(9);
-      expect(Object.values(tiers).filter((tier) => tier === "balanced")).toHaveLength(2);
+      expect(Object.values(tiers).filter((tier) => tier === "balanced")).toHaveLength(3);
       expect(Object.values(tiers).filter((tier) => tier === "templated")).toHaveLength(3);
     }
   });
@@ -560,7 +560,7 @@ describe("t293 config models CLI", () => {
       "--show",
     ], project, runtimeEnv());
     expect(shippedShow.status, shippedShow.stdout + shippedShow.stderr).toBe(0);
-    expect(shippedShow.stdout).toContain(`Reviewing (2 agents): sonnet / medium\n    ${MEDIUM_BASELINE}`);
+    expect(shippedShow.stdout).toContain(`Reviewing (3 agents): sonnet / medium\n    ${MEDIUM_BASELINE}`);
 
     const applied = run([
       "config",
@@ -574,7 +574,7 @@ describe("t293 config models CLI", () => {
     ], project, runtimeEnv());
     expect(applied.status, applied.stdout + applied.stderr).toBe(0);
     expect(applied.stdout).toContain(
-      "Reviewing   2 agents   sonnet/medium -> sonnet/xhigh (model unchanged)",
+      "Reviewing   3 agents   sonnet/medium -> sonnet/xhigh (model unchanged)",
     );
     expect(applied.stdout).toContain(
       "Deepest review passes - built for correctness-critical work; reviews run slower and cost more.",
@@ -590,9 +590,9 @@ describe("t293 config models CLI", () => {
     expect(shown.status).toBe(0);
     expect(shown.stdout).toContain("Preset: none (shipped defaults)");
     expect(shown.stdout).toContain(
-      "All 14 agents inherit your session model and effort, except:",
+      "All 15 agents inherit your session model and effort, except:",
     );
-    expect(shown.stdout).toContain("Reviewing (2 agents): sonnet / xhigh");
+    expect(shown.stdout).toContain("Reviewing (3 agents): sonnet / xhigh");
     expect(shown.stdout).not.toContain(MEDIUM_BASELINE);
     expect(shown.stdout).toContain(
       "Recorded override: group-dial; model shipped default, effort project.",
@@ -1321,7 +1321,7 @@ describe("t293 config models CLI", () => {
     const project = install("kiro");
     const shown = run(["config", "models", "--project-dir", project, "--show"], project, runtimeEnv());
     expect(shown.status, shown.stdout + shown.stderr).toBe(0);
-    expect(shown.stdout).toContain("All 14 agents inherit your session model and effort, except:");
+    expect(shown.stdout).toContain("All 15 agents inherit your session model and effort, except:");
     expect(shown.stdout).toContain(`  Note: ${note}`);
     const json = run(["config", "models", "--project-dir", project, "--show", "--json"], project, runtimeEnv());
     expect((JSON.parse(json.stdout) as { data: { notes: string[] } }).data.notes).toEqual([note]);
@@ -1615,8 +1615,10 @@ describe("t293 config models CLI", () => {
       ...args,
     ], project, runtimeEnv());
 
-    const singleReviewer = runModels("--project", "--agent", "product-lead", "--effort", "high", "--yes");
-    expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    for (const [agent, effort] of [["product-lead", "high"], ["code-reviewer", "low"]]) {
+      const singleReviewer = runModels("--project", "--agent", agent, "--effort", effort, "--yes");
+      expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    }
     const shownReviewer = runModels("--show");
     expect(shownReviewer.status, shownReviewer.stdout + shownReviewer.stderr).toBe(0);
     expect(shownReviewer.stdout).toContain("Reviewing (1 agent): sonnet / medium");
@@ -1635,7 +1637,7 @@ describe("t293 config models CLI", () => {
     const shownWriter = runModels("--show");
     expect(shownWriter.status, shownWriter.stdout + shownWriter.stderr).toBe(0);
     expect(shownWriter.stdout).toContain("Writing up (1 agent): inherit / low");
-    expect(shownWriter.stdout).toContain("Reviewing (2 agents): sonnet / medium");
+    expect(shownWriter.stdout).toContain("Reviewing (3 agents): sonnet / medium");
     expect(shownWriter.stdout).not.toContain("1 agents");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

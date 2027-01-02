@@ -173,8 +173,10 @@ import {
   tailText,
   pendingPersonLines,
   resolveWorkflowSelection,
+  runHookHere,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import {
   approvalFingerprint,
   beginCodeGeneration,
@@ -266,6 +268,17 @@ const INPUT_TARGETS = new Set([
   ...Object.keys(KIRO_HOOK_GROUPS),
 ]);
 const LEGACY_SESSION_ID = "kiro-ide-legacy-current";
+// The core hooks that run inside this process (runCoreHere): the guard card's
+// checks, and the pair that catches up with the last command, which runs first
+// in the guard card, in the message card and at the turn's end.
+const CARD_HOOKS: ReadonlySet<string> = new Set([
+  "aidlc-plan-approval-guard.ts",
+  "aidlc-review-freeze.ts",
+  "aidlc-state-transition-guard.ts",
+  "aidlc-rebuild-stage-graph.ts",
+  "aidlc-sync-workflow-state.ts",
+]);
+let claudeTurnsSettled = false;
 const KIRO_IDE_SESSION_FILE = ".kiro-ide-current-session";
 function firstNonBlank(values: unknown[]): string {
   return values.find((value): value is string =>
@@ -4117,6 +4130,22 @@ function runCore(
   };
 }
 
+// As on Codex, Copilot and Cursor: a child loads the whole engine again, so as
+// children these hooks cost a card up to six engine loads. A hook that cannot be
+// imported or exports no run() runs as a child. The engine's hook route settles
+// the project's waiting Claude Code turns before a hook runs; a hook run here
+// skips that route, so under the compiled engine the card settles once, before
+// its first.
+async function runCoreHere(
+  hookFile: string,
+  input: Record<string, unknown>,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  if (!claudeTurnsSettled && process.env.AIDLC_COMPILED_EXECUTABLE) settleClaudeTurnsFirst(projectDir);
+  claudeTurnsSettled = true;
+  const pins = { AIDLC_PROJECT_DIR: projectDir, CLAUDE_PROJECT_DIR: projectDir };
+  return (await runHookHere(join(HOOKS_DIR, hookFile), JSON.stringify(input), pins)) ?? runCore(hookFile, input);
+}
+
 // The turn's end is judged on what its last write or command did.
 if (target === "continue-workflow") {
   await catchUpPendingCalls("turn-end");
@@ -4229,7 +4258,7 @@ const sessionStartResult = promptSessionStart
     })
   : null;
 if (sessionStartResult?.code === 0) markSessionStarted(promptSessionStart);
-const result = runCore(fwd.hook, fwd.input);
+const result = CARD_HOOKS.has(fwd.hook) ? await runCoreHere(fwd.hook, fwd.input) : runCore(fwd.hook, fwd.input);
 // A message typed while the agent worked that did reach this prompt hook is the
 // chat's turn now: its row is noted, so the call after it records it no second time.
 if (target === "record-human-turn" && result.code === 0 && (fwd.input.origin as { kind?: unknown }).kind !== "host") {

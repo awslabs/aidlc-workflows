@@ -30,6 +30,7 @@ import {
   artifactFilename,
   auditBlockField,
   findStageBySlug,
+  latestMainWorkflowStageRunFloorForProject,
   readAuditShardEvents,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -43,8 +44,11 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { pointRows } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { REVIEW_FINDING_DISPOSITIONS_FIELD } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
 // The stage's checks run before its review and at its gate; this file's
@@ -205,15 +209,15 @@ function runReport(proj: string, args: string[]): Directive {
   }
 }
 
-function stageDir(proj: string, stage: string): string {
-  return join(seededRecordDir(proj), "construction", "alpha", stage);
+function stageDir(proj: string, stage: string, unit = "alpha"): string {
+  return join(seededRecordDir(proj), "construction", unit, stage);
 }
 
-function coverUnit(proj: string, stage: string): void {
-  const dir = stageDir(proj, stage);
+function coverUnit(proj: string, stage: string, unit = "alpha"): void {
+  const dir = stageDir(proj, stage, unit);
   mkdirSync(dir, { recursive: true });
   for (const artifact of findStageBySlug(stage)!.produces ?? []) {
-    writeFileSync(join(dir, artifactFilename(artifact)), `# ${artifact} for alpha\n\nCovers FR1 and NFR1.\n`);
+    writeFileSync(join(dir, artifactFilename(artifact)), `# ${artifact} for ${unit}\n\nCovers FR1 and NFR1.\n`);
   }
   if (stage === "code-generation") {
     writeFileSync(
@@ -229,15 +233,15 @@ function coverUnit(proj: string, stage: string): void {
 
 // The stage's review, as the reviewer writes it to the slot the request names:
 // READY with no findings, NOT-READY when a finding is above Minor.
-function logReview(proj: string, stage: string, reviewer: string, findings: Finding[], iteration = 1): string {
+function logReview(proj: string, stage: string, reviewer: string, findings: Finding[], iteration = 1, unit = "alpha"): string {
   const said = findings.some((finding) => finding.severity !== "Minor") ? "NOT-READY" : "READY";
   const base = [
-    "review", "--stage", stage, "--reviewer", reviewer, "--unit", "alpha", "--iteration", String(iteration),
+    "review", "--stage", stage, "--reviewer", reviewer, "--unit", unit, "--iteration", String(iteration),
   ];
   const request = run(LOG, proj, base);
   if (request.rc !== 0) throw new Error(`review request failed: ${request.out}`);
   const { reviewFile } = JSON.parse(request.stdout) as { reviewFile: string };
-  const location = `${relative(proj, stageDir(proj, stage)).replaceAll("\\", "/")}/${
+  const location = `${relative(proj, stageDir(proj, stage, unit)).replaceAll("\\", "/")}/${
     artifactFilename(findStageBySlug(stage)!.produces![0])
   } > section`;
   const rows = findings.map((finding) =>
@@ -266,7 +270,7 @@ function logReview(proj: string, stage: string, reviewer: string, findings: Find
   );
   const completed = run(LOG, proj, [...base, "--verdict", said]);
   if (completed.rc !== 0) throw new Error(`review completion failed: ${completed.out}`);
-  return relative(proj, stageDir(proj, stage)).replaceAll("\\", "/");
+  return relative(proj, stageDir(proj, stage, unit)).replaceAll("\\", "/");
 }
 
 // A review whose reviewer stopped twice with nothing written, on each of the
@@ -650,18 +654,18 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
 const SOLO_SESSION = "01995000-7a11-7000-8000-00000000c337";
 
 // The person types `prompt`; the shipped human-turn hook keeps it.
-function personSays(proj: string, prompt: string): void {
+function personSays(proj: string, prompt: string, chat = SOLO_SESSION): void {
   const result = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     encoding: "utf-8",
     cwd: proj,
     env: { ...ENV, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj },
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SOLO_SESSION, prompt }),
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: chat, prompt }),
   });
   expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
 }
 
-function seedSoloProject(): string {
+function seedSoloProject(command = true): string {
   const proj = seedProject("unit-end");
   writeFileSync(seededStateFile(proj), constructionState("unit-end")
     .replace("- **Skeleton Stance**: on", "- **Skeleton Stance**: off")
@@ -670,13 +674,14 @@ function seedSoloProject(): string {
       "- **Construction Checkpoints**: enabled\n- **Construction Execution**: serial\n- **Construction Autonomy Mode**: gated\n",
     ));
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
+  if (!command) return proj;
   const script = join(seededRecordDir(proj), "check.cjs");
   writeFileSync(script, "process.exit(0);\n");
   const quote = (value: string) => process.platform === "win32"
     ? `"${value.replaceAll('"', '""')}"`
     : `'${value.replaceAll("'", "'\\''")}'`;
-  const command = `${quote(BUN)} ${quote(script)}`;
-  const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", command, "--session", SOLO_SESSION];
+  const check = `${quote(BUN)} ${quote(script)}`;
+  const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", check, "--session", SOLO_SESSION];
   const asked = run(LOG, proj, [
     "decision", ...identity, "--decision", "Use this command to verify each completed Unit?", "--options", "Approve,Request Changes",
   ]);
@@ -684,19 +689,21 @@ function seedSoloProject(): string {
   personSays(proj, "Approve");
   const answered = run(LOG, proj, ["answer", ...identity, "--details", "Approve"]);
   expect(answered.rc, answered.out).toBe(0);
-  const set = run(STATE, proj, ["set-construction-verification-command", command]);
+  const set = run(STATE, proj, ["set-construction-verification-command", check]);
   expect(set.rc, set.out).toBe(0);
   return proj;
 }
 
-function soloCheckpoint(proj: string, action: string, extra: string[] = [], kind = "unit"): { rc: number; json: Directive; out: string } {
+function soloCheckpoint(
+  proj: string, action: string, extra: string[] = [], kind = "unit", chat = SOLO_SESSION,
+): { rc: number; json: Directive; out: string } {
   const result = spawnSync(BUN, [
-    BOLT, "checkpoint", "--unit", "alpha", "--kind", kind, "--action", action, "--session", SOLO_SESSION, ...extra,
+    BOLT, "checkpoint", "--unit", "alpha", "--kind", kind, "--action", action, "--session", chat, ...extra,
     "--project-dir", proj,
   ], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     encoding: "utf-8",
-    env: { ...ENV, AIDLC_SESSION_OVERRIDE: SOLO_SESSION },
+    env: { ...ENV, AIDLC_SESSION_OVERRIDE: chat },
   });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   let json: Directive = {};
@@ -711,8 +718,10 @@ function soloCheckpoint(proj: string, action: string, extra: string[] = [], kind
 // Walks alpha's stages alone, each reviewed before its step is recorded done
 // (as walkToGate's reviews, a NOT-READY one twice), to its checkpoint; verifies
 // it, and returns the brief the checkpoint prints before its question, then
-// asks that question and records the person's reply.
-function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "stopped">, kind = "unit"): string {
+// asks that question (`heard` takes the lines that come with it) and records the person's reply.
+function soloCheckpointBrief(
+  proj: string, reviews: Record<string, Finding[] | "stopped">, kind = "unit", heard: string[] = [],
+): string {
   for (const stage of BLOCK) {
     const directive = runNext(proj);
     expect(directive, JSON.stringify(directive)).toMatchObject({ stage, unit: "alpha" });
@@ -737,6 +746,7 @@ function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "
   const shown = brief(proj, "code-generation");
   const asked = soloCheckpoint(proj, "ask", [], kind);
   expect(asked.rc, asked.out).toBe(0);
+  heard.push(...((asked.json.change_notices ?? []) as string[]));
   personSays(proj, "Approve");
   return shown;
 }
@@ -744,12 +754,20 @@ function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "
 describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkpoint what its Approve decides", () => {
   test("a NOT-READY NFR Design review is shown at the checkpoint, and Approve records only what it showed", () => {
     const proj = seedSoloProject();
-    const shown = soloCheckpointBrief(proj, { "nfr-design": NFR_DESIGN_FINDINGS });
+    const heard: string[] = [];
+    const shown = soloCheckpointBrief(proj, { "nfr-design": NFR_DESIGN_FINDINGS }, "unit", heard);
+    // The line of the end-of-Unit gate above, over the same reviews, each point with its stage.
+    expect(heard).toEqual([
+      "The review left 2 points open: NFR Design R-01 (critical: operability-design.md and testability-design.md do not exist) " +
+        "and NFR Design R-02 (major: The traceability file uses ids the requirements do not define). " +
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+    ]);
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
     expect(shown).toContain("**Review outcome:** Concerns remain for your decision.");
     expect(shown).toContain("construction/alpha/nfr-design/");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
+    // No box shows that line here, so the brief says what the Approve does as well.
     expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
@@ -851,15 +869,17 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     writeFileSync(seededStateFile(proj), readFileSync(seededStateFile(proj), "utf-8")
       .replace("- **Construction Iteration**: unit-major", "- **Construction Iteration**: stage-major")
       .replace("- **Skeleton Stance**: off", "- **Skeleton Stance**: on"));
-    soloCheckpointBrief(proj, { "functional-design": MINOR }, "skeleton");
+    const heard: string[] = [];
+    soloCheckpointBrief(proj, { "functional-design": MINOR }, "skeleton", heard);
+    const line = "The review left one point open: R-01 (Name the handler's owner). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
+    // The skeleton's own question comes with it too, as the stage's gate below says it again: R-01 is still open there.
+    expect(heard).toEqual([line.replace("open: R-01", "open: Functional Design R-01")]);
     const approved = soloCheckpoint(proj, "approve", ["--user-input", "Approve"], "skeleton");
     expect(approved.json.approved, approved.out).toBe(true);
     const gate = runNext(proj);
     expect(gate, JSON.stringify(gate).slice(0, 1500)).toMatchObject({ kind: "run-stage", stage: "functional-design", gate: true });
     const opened = runReport(proj, ["--stage", "functional-design", "--result", "awaiting-approval"]);
-    expect(((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left")), JSON.stringify(opened).slice(0, 1500)).toEqual([
-      "The review left one point open: R-01 (Name the handler's owner). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
-    ]);
+    expect(((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left")), JSON.stringify(opened).slice(0, 1500)).toEqual([line]);
   });
 
   test("a Unit of a swarm batch keeps the brief of its own review only", () => {
@@ -885,5 +905,336 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     );
     expect(soloCheckpoint(proj, "approve", ["--user-input", "Approve"]).json.approved).toBe(true);
     expect(recorded(proj)).toEqual([]);
+  });
+});
+
+// The first Unit of a walking skeleton is the person's to approve also when they
+// chose Continue automatically. A stage of it that finished over open points
+// leaves a line that waits for the person's reply (#4072), and the question that
+// approves the Unit names the same points: at it they are read once. What that
+// question does not name still comes with it, from the line that waits. In Claude
+// Code's terminal the question's own line is in its box, the other above it.
+describe("t-team-unit-end-gate-findings: the skeleton's question under Continue automatically names its open points once", () => {
+  const POINTS = "(critical: operability-design.md and testability-design.md do not exist)";
+  const QUESTION = `The review left 2 points open: Functional Design R-01 ${POINTS} and Functional Design R-02 ` +
+    "(major: The traceability file uses ids the requirements do not define). If you just approve, I'll move on with them still open. " +
+    "Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
+  const waiting = (unit: string) => `I finished Functional Design for ${unit} and went on, with 1 critical and 1 major points its review left open: R-01 ${POINTS}`;
+  const ours = (step: Directive): string[] =>
+    ((step.change_notices ?? []) as string[]).filter((line) => /^(?:I finished|The review left) /.test(line));
+  const chatOf = (chat: string, entrypoint = "sdk-ts"): void => {
+    ENV.AIDLC_SESSION_OVERRIDE = chat;
+    ENV.CLAUDE_CODE_ENTRYPOINT = entrypoint;
+  };
+  afterEach(() => {
+    delete ENV.AIDLC_SESSION_OVERRIDE;
+    delete ENV.CLAUDE_CODE_ENTRYPOINT;
+  });
+
+  // Both passes NOT-READY, their points prose the engine cannot name.
+  function reviewsWithNoList(proj: string, stage: string, reviewer: string): void {
+    for (const pass of ["1", "2"]) {
+      const args = ["review", "--stage", stage, "--reviewer", reviewer, "--unit", "alpha", "--iteration", pass];
+      const { reviewFile } = JSON.parse(run(LOG, proj, args).stdout) as { reviewFile: string };
+      mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+      writeFileSync(join(proj, reviewFile),
+        `**Verdict:** NOT-READY\n**Reviewer:** ${reviewer}\n**Iteration:** ${pass}\n\n### Findings\n\nThe rules document misses the main rule; this blocks.\n`);
+      const recorded = run(LOG, proj, [...args, "--verdict", "NOT-READY"]);
+      expect(recorded.rc, recorded.out).toBe(0);
+    }
+  }
+  // The Unit's own check, made to fail or to pass.
+  const checkExits = (proj: string, code: number): void => writeFileSync(join(seededRecordDir(proj), "check.cjs"), `process.exit(${code});\n`);
+  const openRows = (proj: string): string[] => {
+    const shown = run(join(AIDLC_SRC, "tools", "aidlc-utility.ts"), proj, ["status"]);
+    expect(shown.rc, shown.out).toBe(0);
+    return pointRows(shown.out);
+  };
+
+  // The Unit walked to its question in one chat, its design finished over two
+  // points, and the lines of ours each stage's step carried.
+  function walked(
+    { units = ["alpha"], list = true, command = true, open = ["functional-design"], leftOut }: {
+      units?: string[]; list?: boolean; command?: boolean; open?: string[]; leftOut?: string;
+    } = {},
+  ): { proj: string; carried: string[][] } {
+    const proj = seedSoloProject(command);
+    if (leftOut !== undefined) writeFileSync(join(proj, ".aidlc-source-paths.json"), `${JSON.stringify({ version: 1, paths: [], exclude: [leftOut] })}\n`);
+    if (units.length > 1) seedBoltDag(proj, units);
+    writeFileSync(seededStateFile(proj), readFileSync(seededStateFile(proj), "utf-8")
+      .replace("- **Construction Autonomy Mode**: gated", "- **Construction Autonomy Mode**: autonomous")
+      .replace("- **Skeleton Stance**: off", "- **Skeleton Stance**: on")
+      .replace("- **Construction Checkpoints**:", "- **Unit Ownership**: solo\n- **Guard Policy**: off (from scope feature)\n- **Construction Checkpoints**:"));
+    appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, proj);
+    const carried = BLOCK.map((stage) => {
+      const step = runNext(proj);
+      expect(step, JSON.stringify(step).slice(0, 600)).toMatchObject({ stage, unit: "alpha" });
+      expect(run(STATE, proj, ["unit", "start", "--stage", stage, "--unit", "alpha"]).rc).toBe(0);
+      coverUnit(proj, stage);
+      const said = open.includes(stage) ? NFR_DESIGN_FINDINGS : [];
+      if (said.length > 0 && !list) {
+        reviewsWithNoList(proj, stage, step.reviewer!);
+      } else {
+        for (const pass of said.length > 0 ? [1, 2] : [1]) {
+          if (step.reviewer) logReview(proj, stage, step.reviewer, said, pass);
+        }
+      }
+      const completed = run(STATE, proj, ["unit", "complete", "--stage", stage, "--unit", "alpha"]);
+      expect(completed.rc, completed.out).toBe(0);
+      return ours(step);
+    });
+    return { proj, carried };
+  }
+
+  const atCheckpoint = (proj: string): Directive => {
+    const step = runNext(proj);
+    expect(step.construction_checkpoint, JSON.stringify(step).slice(0, 800)).toMatchObject({ kind: "skeleton", ready: true, human_required: true });
+    return step;
+  };
+  const asks = (proj: string, chat = SOLO_SESSION): Directive => {
+    const verified = soloCheckpoint(proj, "verify", [], "skeleton", chat);
+    expect(verified.json.verified, verified.out).toBe(true);
+    const asked = soloCheckpoint(proj, "ask", [], "skeleton", chat);
+    expect(asked.rc, asked.out).toBe(0);
+    return asked.json;
+  };
+  // What Claude Code's terminal shows after a shell call, and when the turn ends.
+  const shown = (proj: string, at: "shell" | "stop" = "shell"): string => {
+    const [name, payload] = at === "stop"
+      ? ["continue-workflow", { hook_event_name: "Stop", stop_hook_active: true }]
+      : ["rebuild-stage-graph", {
+        hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "git status --short" },
+        tool_response: { stdout: "", stderr: "", interrupted: false },
+      }];
+    const result = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", name as string], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj,
+      env: { ...ENV, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj },
+      input: JSON.stringify({ session_id: SOLO_SESSION, cwd: proj, ...(payload as object) }),
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    return result.stdout.trim();
+  };
+
+  // The question's box as Claude Code's terminal shows it, less the question the agent wrote.
+  const inBox = (proj: string, chat = SOLO_SESSION): string => {
+    const question = "Verified with `node check.cjs` (exit 0). Approve this completed alpha?";
+    const box = { question, header: "Approval", multiSelect: false, options: ["Approve", "Request Changes"].map((label) => ({ label, description: label })) };
+    const result = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj,
+      env: { ...ENV, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj },
+      input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: chat, cwd: proj, tool_name: "AskUserQuestion", tool_input: { questions: [box] } }),
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    if (result.stdout.trim() === "") return "";
+    const shownQuestion = JSON.parse(result.stdout).hookSpecificOutput.updatedInput.questions[0].question as string;
+    expect(shownQuestion).toStartWith(`${question}\n\n`);
+    return shownQuestion.slice(question.length + 2);
+  };
+
+  test("where the agent says the lines: the steps before carry the one that waits, the question's step leaves it to ask, and ask hands on its own alone", () => {
+    chatOf(SOLO_SESSION);
+    const { proj, carried } = walked();
+    // Until the question comes the person can stop here and read it, before code is built on that design.
+    for (const lines of carried.slice(1)) expect(lines).toEqual([expect.stringContaining(waiting("alpha"))]);
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    expect(ours(asks(proj))).toEqual([QUESTION]);
+    expect(ours(runNext(proj))).toEqual([]);
+  });
+
+  test("in Claude Code's terminal the points the question does not name are shown above the box, and its own line in it", () => {
+    chatOf(SOLO_SESSION, "cli");
+    const { proj } = walked({ open: ["functional-design", "nfr-design"] });
+    writeFileSync(join(stageDir(proj, "functional-design"), artifactFilename(findStageBySlug("functional-design")!.produces![0])),
+      "# Changed after its review\n\nCovers FR1 and NFR1.\n");
+    atCheckpoint(proj);
+    asks(proj);
+    const above = shown(proj);
+    expect(above).toContain(waiting("alpha"));
+    expect(above).not.toContain("The review left");
+    expect(shown(proj)).toBe("");
+    expect(inBox(proj)).toBe(QUESTION.replaceAll("Functional Design R-", "NFR Design R-"));
+  });
+
+  test("in Claude Code's terminal the question's line is in the box, with nothing above it", () => {
+    chatOf(SOLO_SESSION, "cli");
+    const { proj } = walked();
+    atCheckpoint(proj);
+    expect(asks(proj)).not.toHaveProperty("change_notices");
+    expect(shown(proj)).toBe("");
+    expect(inBox(proj)).toBe(QUESTION);
+  });
+
+  const changeDesign = (proj: string): void =>
+    writeFileSync(join(stageDir(proj, "functional-design"), artifactFilename(findStageBySlug("functional-design")!.produces![0])),
+      "# Changed after its review\n\nCovers FR1 and NFR1.\n");
+
+  // A chat of its own that picks the work up at the question, with these words.
+  function pickedUp(words: string, left: Parameters<typeof walked>[0] = {}, before: (proj: string) => void = () => {}): { proj: string; chat: string } {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked(left);
+    before(proj);
+    const chat = "01995000-7a11-7000-8000-00000000c338";
+    // The engine's times are to the second: what comes after counts from the next.
+    Bun.sleepSync(1100);
+    chatOf(chat);
+    personSays(proj, words, chat);
+    return { proj, chat };
+  }
+
+  test("a new chat that picks the work up at the question with /aidlc reads the question's line alone", () => {
+    const { proj, chat } = pickedUp("/aidlc");
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    expect(ours(asks(proj, chat))).toEqual([QUESTION]);
+  });
+
+  // Words typed before the question count as its reply, so ask hands on no line.
+  test("a new chat that picks it up in plain words, which ask takes for a reply, still reads the line that waits", () => {
+    const { proj, chat } = pickedUp("carry on");
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    const asked = asks(proj, chat);
+    expect(asked.earlier_reply).toBe("carry on");
+    expect(ours(asked)).toEqual([expect.stringContaining(waiting("alpha"))]);
+  });
+
+  // Those words decide nothing, so the question is shown all the same.
+  test("in Claude Code's terminal the box has the question's line also where ask took plain words for a reply", () => {
+    const { proj, chat } = pickedUp("carry on");
+    chatOf(chat, "cli");
+    atCheckpoint(proj);
+    expect(asks(proj, chat).earlier_reply).toBe("carry on");
+    expect(inBox(proj, chat)).toBe(QUESTION);
+  });
+
+  test("points on a document changed after its review, which the question does not name, are still said", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked();
+    changeDesign(proj);
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    expect(ours(asks(proj))).toEqual([expect.stringContaining(waiting("alpha"))]);
+  });
+
+  test("a stage of another Unit, which this question does not decide, stays in the line that waits", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ units: ["alpha", "beta"] });
+    const stage = "functional-design";
+    coverUnit(proj, stage, "beta");
+    logReview(proj, stage, findStageBySlug(stage)!.reviewer!, NFR_DESIGN_FINDINGS, 1, "beta");
+    appendAuditEntry("UNIT_COMPLETED", {
+      Stage: stage, Unit: "beta", "Run floor": latestMainWorkflowStageRunFloorForProject(proj, stage, true, "beta"),
+    }, proj);
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    expect(ours(asks(proj))).toEqual([expect.stringContaining(waiting("beta")), QUESTION]);
+  });
+
+  test("of two stages in the line that waits, only the one whose points the question names goes out", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ open: ["functional-design", "nfr-design"] });
+    changeDesign(proj);
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    const said = ours(asks(proj));
+    expect(said).toEqual([expect.stringContaining(waiting("alpha")), QUESTION.replaceAll("Functional Design R-", "NFR Design R-")]);
+    // Made anew for the stage that stays, and still the line of the chat that finished it: no word of the change.
+    expect(said[0]).not.toContain("Since that review");
+  });
+
+  test("a new chat at that question reads the stage that stays with the change since its review", () => {
+    const { proj, chat } = pickedUp("/aidlc", { open: ["functional-design", "nfr-design"] }, changeDesign);
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    const said = ours(asks(proj, chat));
+    expect(said).toEqual([expect.stringContaining(waiting("alpha")), QUESTION.replaceAll("Functional Design R-", "NFR Design R-")]);
+    expect(said[0]).toContain("Since that review, its documents were changed, and no review has seen the change. ");
+  });
+
+  // Two rules at the one read of the question's step (sayPendingPersonLines): an
+  // offer with nothing left to say goes off the record, and the line `ask` has the
+  // say on is passed by and stays on it.
+  test("an offer that is over and the line that waits, at the question's step: neither is handed out, the one is gone and the other is there for ask", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ leftOut: "data" });
+    const offer = buildSourceOffer({
+      why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "",
+    }) as string;
+    expect(addPendingPersonLines(proj, SOLO_SESSION, [offer])).toBe(true);
+    const waits = (): string[] => pendingPersonLines(proj, SOLO_SESSION).lines.filter((line) => line === offer || line.startsWith("I finished "));
+    expect(waits()).toEqual([expect.stringContaining(waiting("alpha")), offer]);
+    const step = atCheckpoint(proj);
+    expect(ours(step)).toEqual([]);
+    expect(step.change_notices ?? []).not.toContain(offer);
+    expect(waits()).toEqual([expect.stringContaining(waiting("alpha"))]);
+    expect(ours(asks(proj))).toEqual([QUESTION]);
+  });
+
+  // The question is not this turn's: the agent settles the command with the person first, maybe in plain words.
+  test("with no check command approved yet, the step carries the line that waits as any other does", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ command: false });
+    const step = runNext(proj);
+    expect(step.construction_checkpoint, JSON.stringify(step).slice(0, 800)).toMatchObject({ kind: "skeleton", human_required: true, command_authorized: false });
+    expect(ours(step)).toEqual([expect.stringContaining(waiting("alpha"))]);
+  });
+
+  // No question follows a check that did not pass, and an approval in words over
+  // it asks none either, so the line comes at that halt.
+  test("a check that does not pass: the line that waits is said at the halt, and the question after the fix has its own alone", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked();
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    checkExits(proj, 1);
+    const failed = soloCheckpoint(proj, "verify", [], "skeleton");
+    expect(failed.json.verified, failed.out).toBe(false);
+    expect(ours(failed.json)).toEqual([expect.stringContaining(waiting("alpha"))]);
+    checkExits(proj, 0);
+    expect(ours(asks(proj))).toEqual([QUESTION]);
+  });
+
+  test("their word to approve over the check that did not pass, given in a new chat: the check's answer hands on the line that waits", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked();
+    atCheckpoint(proj);
+    checkExits(proj, 1);
+    expect(soloCheckpoint(proj, "verify", [], "skeleton").json.verified).toBe(false);
+    const chat = "01995000-7a11-7000-8000-00000000c338";
+    Bun.sleepSync(1100);
+    chatOf(chat);
+    personSays(proj, "approve it as it is, the check is wrong", chat);
+    const message = auditBlockField(readAuditShardEvents(proj).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id")!;
+    expect(ours(atCheckpoint(proj))).toEqual([]);
+    const over = soloCheckpoint(proj, "verify", ["--over-failed-check", "--message", message], "skeleton", chat);
+    expect(over.json, over.out).toMatchObject({ verified: false, check_not_passed: { approved_in_words: true } });
+    expect(ours(over.json)).toEqual([expect.stringContaining(waiting("alpha"))]);
+  });
+
+  test("in Claude Code's terminal a check that does not pass shows the line that waits when the turn ends", () => {
+    chatOf(SOLO_SESSION, "cli");
+    const { proj } = walked();
+    atCheckpoint(proj);
+    checkExits(proj, 1);
+    expect(soloCheckpoint(proj, "verify", [], "skeleton").json).not.toHaveProperty("change_notices");
+    expect(shown(proj, "stop")).toContain(waiting("alpha"));
+    checkExits(proj, 0);
+    asks(proj);
+    expect(shown(proj)).toBe("");
+    expect(inBox(proj)).toBe(QUESTION);
+  });
+
+  test("a review that gave no list stays in the line that waits", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ list: false });
+    atCheckpoint(proj);
+    expect(ours(asks(proj))[0]).toStartWith("I finished Functional Design for alpha and went on, though its last review says it is not ready. It gave no list of points I can name;");
+  });
+
+  test("status lists the same points once the question names them, and none after the person's Approve", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked();
+    const rows = openRows(proj);
+    expect(rows).toEqual([expect.stringContaining("Functional Design for alpha")]);
+    atCheckpoint(proj);
+    expect(ours(asks(proj))).toEqual([QUESTION]);
+    expect(openRows(proj)).toEqual(rows);
+    personSays(proj, "Approve");
+    const approved = soloCheckpoint(proj, "approve", ["--user-input", "Approve"], "skeleton");
+    expect(approved.json.approved, approved.out).toBe(true);
+    expect(openRows(proj)).toEqual([]);
   });
 });

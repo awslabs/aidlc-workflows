@@ -3,7 +3,7 @@
 // The unified packager copies core/ → dist/opencode/.aidlc/ and runs graph
 // compile + runner-gen there, then calls this emit() for the .opencode/ shell —
 // the ONLY dir opencode itself reads (live-verified on 1.17.18):
-//   - .opencode/agents/aidlc-*-agent.md — the 14 personas as native opencode
+//   - .opencode/agents/aidlc-*-agent.md — the 15 personas as native opencode
 //     subagents: core frontmatter with the `tier:` line projected to the
 //     opencode-native `model:`/`variant:` keys plus an added `mode: subagent`
 //     (so none registers as a primary agent), body token-substituted → .aidlc.

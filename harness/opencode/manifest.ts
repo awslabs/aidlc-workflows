@@ -13,7 +13,7 @@
 //     opencode never scans — and the shipped opencode.json registers
 //     `skills.paths: [".aidlc/skills"]` so skills are discovered there
 //     (live-verified).
-//   - .opencode/ carries ONLY natively-consumed emissions (emit.ts): the 14
+//   - .opencode/ carries ONLY natively-consumed emissions (emit.ts): the 15
 //     persona subagents (.opencode/agents/*.md, mode: subagent + projected
 //     tier keys), the /aidlc command (.opencode/command/aidlc.md), and the
 //     hook-adapter plugin (.opencode/plugin/aidlc-opencode-adapter.ts, the

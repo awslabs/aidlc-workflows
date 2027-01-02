@@ -140,14 +140,14 @@ your plugin's new stages are ordered by their own `requires_stage` edges,
 using your authored `number:` values only to break ties among independent
 stages, and given the next free indices in their phase. So author numbers
 that read sensibly and agree with your edges (`test-pro-integration` is
-`3.85`, after `build-and-test` at `3.6`) — the RELATIVE order is what
+`3.85`, after `build-and-test` at `3.7`) — the RELATIVE order is what
 carries — but the absolute values never land in the graph, inserting a stage
 never renumbers core, and you claim no range (which is why two uncoordinated
 plugins can never collide on numbers).
 
 A stage that runs once per Unit (`for_each: unit-of-work`) runs with its Unit
 whatever number it gets. A Construction stage that `requires_stage:
-[code-generation]` is numbered after `ci-pipeline` (`3.8`), yet each Unit runs
+[code-generation]` is numbered after `ci-pipeline` (`3.8`), as `3.9`, yet each Unit runs
 it right after its own Code Generation, its approvals come before Build and
 Test, and the team's last Unit moves the work on to Build and Test, as for the
 core per-Unit stages

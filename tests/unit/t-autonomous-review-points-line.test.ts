@@ -21,8 +21,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { seedAnsweredUnitQuestions, seededStateFile } from "../harness/fixtures.ts";
-import { ANSWER, atStage, chatEnv, completedAt, completes, CRITICAL, drop, FIRST, HERE, humanTurn, jsonOf, JUMP, kept, keptSince, logged, LOGGED, MAJOR, MINOR, movesOn, next, notices, OTHER, pointRows, proj, project, repair, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, spendReviews, STAGES, status, stopHook, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
-import { noListLine, noListRow, oneLine, severalLine, severalNoListLine, statusRow, type Place } from "../harness/review-points-words.ts";
+import { ANSWER, atStage, chatEnv, completedAt, completes, CRITICAL, drop, FIRST, HERE, humanTurn, jsonOf, JUMP, kept, keptSince, logged, LOGGED, MAJOR, MINOR, movesOn, next, notices, OTHER, proj, project, repair, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, spendReviews, STAGES, status, stopHook, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
+import { noListLine, noListRow, oneLine, pointRows, severalLine, severalNoListLine, statusRow, type Place } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { findStageBySlug } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { addPendingPersonLines, sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
@@ -253,7 +253,7 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     expect(notices(movesOn()).filter((said) => said === line)).toHaveLength(1);
   });
 
-  test("in Claude Code's terminal the agent is handed nothing of it: the hook after the question shows it once", () => {
+  test("in Claude Code's terminal no step hands the agent anything of it: the hook after the question shows it once", () => {
     const { line, done } = finished(chatEnv(TERMINAL));
     expect(notices(done)).toEqual([]);
     expect(kept(proj)).toEqual([line]);
