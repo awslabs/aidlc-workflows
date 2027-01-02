@@ -185,9 +185,9 @@ Field semantics:
 
 ## Most-recent semantics
 
-`info` returns the **most-recent** `WORKTREE_CREATED` for the slug — meaning the latest by audit-log position (end-to-start walk via `findLatestEvent`). When a slug has been created → discarded → re-created within the same workflow, the second create's path is what `info` returns. This matches the user's mental model: "the live worktree for slug X."
+`info` returns the **most-recent** `WORKTREE_CREATED` for the slug: the one with the newest `**Timestamp**`, whichever audit shard holds it. On equal timestamps, the later block wins, with shards read in filename order (`findLatestEvent`). When a slug has been created → discarded → re-created within the same workflow, the second create's path is what `info` returns. This matches the user's mental model: "the live worktree for slug X."
 
-The retry-then-fail scenario (code-gen fails, user picks Retry, code-gen fails again) does not create a new `WORKTREE_CREATED` — Retry re-runs the existing worktree per the SKILL.md per-Bolt loop. So `info`'s output is stable across retry attempts. Pinned by `tests/worktree/t11-halt-and-ask-retry-correlation.sh`.
+The retry-then-fail scenario (code-gen fails, user picks Retry, code-gen fails again) does not create a new `WORKTREE_CREATED` — Retry re-runs the existing worktree per the SKILL.md per-Bolt loop. So `info`'s output is stable across retry attempts. Pinned by `tests/e2e/t11-halt-and-ask-retry-correlation.test.ts`.
 
 ## `list` output
 
@@ -585,7 +585,7 @@ This fallback is **not currently implemented** — current shipping behaviour as
 ## Related files
 
 - Implementation: `{{HARNESS_DIR}}/tools/aidlc-worktree.ts` (`handleInfo` handler)
-- Test: `tests/unit/t72-worktree-info.sh`
+- Tests: `tests/unit/t72.test.ts` (output and refusals), `tests/integration/t164-shard-ordering-and-lock-bucket.test.ts` (newest across shards)
 - Caller: `{{HARNESS_DIR}}/skills/aidlc/SKILL.md` (per-Bolt-loop halt-and-ask flow)
-- Audit emitter that produces the `WORKTREE_CREATED` entries `info` reads: `aidlc-worktree.ts` `handleCreate` (also in this file at `~line 154`)
+- Audit emitter that produces the `WORKTREE_CREATED` entries `info` reads: `aidlc-worktree.ts` `handleCreate`
 - Audit-format spec: `{{HARNESS_DIR}}/knowledge/aidlc-shared/audit-format.md` `WORKTREE_CREATED` row
