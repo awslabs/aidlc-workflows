@@ -144,6 +144,42 @@ function next(proj: string, marks: Record<string, string>): Step {
   return JSON.parse(text) as Step;
 }
 
+test("native dev-context reads the working checkout from a subdirectory", () => {
+  const root = tempDir("aidlc-dev-context-");
+  temps.push(root);
+  for (const dir of ["scripts", "core/tools", "tests", "dist/claude/.claude/tools/data"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const file of ["scripts/package.ts", "core/tools/aidlc.ts", "tests/gen-coverage-registry.ts"]) {
+    writeFileSync(join(root, file), "");
+  }
+  const localGraph = [{ slug: "branch-only-stage", name: "Local stage", phase: "inception", produces: [], consumes: [] }];
+  writeFileSync(join(root, "dist/claude/.claude/tools/data/stage-graph.json"), JSON.stringify(localGraph));
+  const output = aidlc(join(root, "scripts"), ["engine", "dev-context", "stage", "branch-only-stage", "--json"], {});
+  const bundle = JSON.parse(output);
+  expect(bundle.found).toBe(true);
+  const hint = bundle.sections.flatMap((section: { lines: string[] }) => section.lines)
+    .find((line: string) => line.includes("coverage registry with bun "));
+  const command = hint.split(" with ").at(-1);
+  expect(command).toBe("bun ../tests/gen-coverage-registry.ts");
+  writeFileSync(join(root, "tests/gen-coverage-registry.ts"), 'console.log("checkout registry")');
+  const recovery = spawnSync(process.execPath, [command.slice(4)], { cwd: join(root, "scripts"), encoding: "utf-8" });
+  expect(recovery.status).toBe(0);
+  expect(recovery.stdout.trim()).toBe("checkout registry");
+  expect(bundle.sections.flatMap((section: { lines: string[] }) => section.lines).join("\n")).toContain(join(root, "core", "aidlc-common"));
+});
+
+test("an unknown stage in an installed runtime names that runtime's graph command", () => {
+  const cwd = project(["claude"]);
+  const env = caseEnv(TREES.claude.mark);
+  delete env.AIDLC_STAGE_GRAPH;
+  const result = spawnSync(binary, ["engine", "dev-context", "stage", "unshipped-stage-name"], {
+    cwd, env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stdout).toContain("aidlc engine graph compile");
+});
+
 const isStop = (step: Step) => step.kind === "print" && (step.message ?? "").startsWith(RULES);
 const nothingYet = (step: Step) => step.kind === "print" && step.narration === NOTHING_YET;
 
