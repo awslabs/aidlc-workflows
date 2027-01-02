@@ -18,11 +18,13 @@ import {
   type GuardRefusalEvent,
   guardSwitchRefusal,
   HOOK_HEARTBEAT_STALE_SLACK_MS,
+  type HookLiveness,
   hookLiveness,
   humanPresenceGuardDisabled,
   humanTurnMintAllowed,
   isReplyTurn,
   isRequestTurn,
+  isoTimestamp,
   listIntentDirs,
   listSpaces,
   rowsAfterMark,
@@ -49,6 +51,7 @@ import {
   splitKiroCommandArgs,
   stateFilePathForSelection,
   toPosix,
+  writeProjectHookStatusFile,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
 import { stateShowsCompletion } from "./aidlc-doctor-bundle.ts";
@@ -397,6 +400,40 @@ function promptMissedWhileHooksRun(projectDir: string): boolean {
   const newest = hookLiveness(projectDir, []).newestHeartbeat;
   const age = newest === null ? Number.NaN : Date.now() - newest.timestampMs;
   return age >= 0 && age <= HOOK_HEARTBEAT_STALE_SLACK_MS;
+}
+
+// When one hook last beat in a liveness read, or NaN when it has no beat.
+export function heartbeatAt(liveness: HookLiveness, hook: string): number {
+  const entry = liveness.heartbeatEntries.find((line) => line.startsWith(`${hook} `));
+  return entry === undefined ? Number.NaN : Date.parse(entry.slice(hook.length + 1));
+}
+
+// When the host itself called an adapter for a chat's start or for the
+// person's prompt, stamped before any AIDLC logic runs, so doctor can tell a
+// host that never delivered the prompt (#976) from a hook that ran and failed.
+// Kept out of hooks-health: those beats are the core hooks' own and feed
+// hookLiveness, which an adapter beat would make look fresher than it is.
+export type HostHookCall = "chat-start" | "prompt";
+
+function hostHookCallsDir(projectDir: string): string {
+  return join(sessionsDir(projectDir), "host-hooks");
+}
+
+export function recordHostHookCall(projectDir: string, call: HostHookCall): void {
+  try {
+    writeProjectHookStatusFile(projectDir, hostHookCallsDir(projectDir), `${call}.last`, isoTimestamp());
+  } catch {
+    // Advisory: without it doctor says nothing about the prompt hook.
+  }
+}
+
+export function readHostHookCall(projectDir: string, call: HostHookCall): number | null {
+  try {
+    const at = Date.parse(readFileSync(join(hostHookCallsDir(projectDir), `${call}.last`), "utf-8").trim());
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

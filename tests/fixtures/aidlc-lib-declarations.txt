@@ -196,7 +196,6 @@ HookActivation
 HookHeartbeatStamp
 HookLiveness
 HookOutput
-HostHookCall
 HostTurnTemplate
 HumanTurnState
 INSTRUCTION_KINDS
@@ -865,7 +864,6 @@ hasPendingDecision
 hasRunnerGenMarker
 hasSubagentInflight
 hasUnsafeSingleLineCharacter
-heartbeatAt
 holdsAnyFile
 holdsDotnetProject
 hookActivation
@@ -885,7 +883,6 @@ hooksNeverRanHere
 hooksOffAgentStep
 hostChatStartFolder
 hostEnvelopeTurnText
-hostHookCallsDir
 hostLine
 hostRecordsAgentFinishes
 hostTemplateOrigin
@@ -1261,7 +1258,6 @@ readCommittedUnitSourceManifest
 readGateWords
 readGuardRefusalRecord
 readHeartbeats
-readHostHookCall
 readIssuedDirectiveMarker
 readKiroIdeLegacyPlanApprovalHost
 readListedIntents
@@ -1312,7 +1308,6 @@ recordGuardRefusal
 recordGuardStoodAside
 recordHookDrop
 recordHookTrace
-recordHostHookCall
 recordPreWorkflowHeartbeat
 recordRelativeFileName
 recordSessionPlanApprovalBypass
